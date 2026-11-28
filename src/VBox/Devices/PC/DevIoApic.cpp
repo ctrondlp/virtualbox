@@ -1544,6 +1544,30 @@ static DECLCALLBACK(int) ioapicR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, u
         for (uint8_t idx = 0; idx < RT_ELEMENTS(pThis->bmFlipFlop); idx++)
             pHlp->pfnSSMGetU64(pSSM, &pThis->bmFlipFlop[idx]);
 
+    int rc = pHlp->pfnSSMHandleGetStatus(pSSM);
+    AssertRCReturn(rc, rc);
+
+    /*
+     * Tell the APIC about the level triggered entries again, as a guest write
+     * to them does (ioapicSetRedirTableEntry).  The APIC backends keep their own
+     * copy which isn't part of the saved state: the KVM APIC needs it to make
+     * KVM report the guest's EOIs for these vectors, and without them the
+     * remote IRR of a level triggered pin is never cleared, so that pin (disk,
+     * network, ACPI) stays silent after the state is restored.
+     */
+    PIOAPICCC pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PIOAPICCC);
+    for (uint8_t idxRte = 0; idxRte < RT_ELEMENTS(pThis->au64RedirTable); idxRte++)
+    {
+        uint64_t const u64Rte = pThis->au64RedirTable[idxRte];
+        if (IOAPIC_RTE_GET_TRIGGER_MODE(u64Rte) == IOAPIC_RTE_TRIGGER_MODE_LEVEL)
+        {
+            rc = pThisCC->pIoApicHlp->pfnRteChanged(pDevIns, idxRte, IOAPIC_RTE_GET_DEST(u64Rte),
+                                                    IOAPIC_RTE_GET_DEST_MODE(u64Rte), IOAPIC_RTE_GET_DELIVERY_MODE(u64Rte),
+                                                    IOAPIC_RTE_GET_VECTOR(u64Rte), IOAPIC_RTE_GET_TRIGGER_MODE(u64Rte));
+            AssertLogRelMsgRCReturn(rc, ("IOAPIC: Restoring the APIC view of pin %u failed: %Rrc\n", idxRte, rc), rc);
+        }
+    }
+
     return VINF_SUCCESS;
 }
 
