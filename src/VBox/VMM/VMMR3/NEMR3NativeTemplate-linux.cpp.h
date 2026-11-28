@@ -1126,7 +1126,26 @@ DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 
 DECLHIDDEN(void) nemR3NativeReset(PVM pVM)
 {
+#ifdef VBOX_VMM_TARGET_X86
+    /*
+     * With the in-kernel APIC, KVM decides from its own MP state whether a vCPU
+     * runs, and a VM reset doesn't change that.  An AP that was running when
+     * the VM was reset would start executing the firmware next to the BSP
+     * instead of waiting for a SIPI, and a halted BSP would never start.  Put
+     * them in the power-on state (as done at creation).  We're on EMT(0) in
+     * the reset rendezvous, so no vCPU is in KVM_RUN.
+     */
+    if (pVM->nem.s.fKvmApic)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            struct kvm_mp_state MpState;
+            MpState.mp_state = idCpu == 0 ? (uint32_t)KVM_MP_STATE_RUNNABLE : (uint32_t)KVM_MP_STATE_INIT_RECEIVED;
+            int rcLnx = ioctl(pVM->apCpusR3[idCpu]->nem.s.fdVCpu, KVM_SET_MP_STATE, &MpState);
+            AssertLogRelMsg(rcLnx == 0, ("NEM: KVM_SET_MP_STATE on vCPU %u failed: errno=%d\n", idCpu, errno));
+        }
+#else
     RT_NOREF(pVM);
+#endif
 }
 
 
