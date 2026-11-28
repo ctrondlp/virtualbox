@@ -473,6 +473,21 @@ typedef struct
 
 
 /**
+ * A host memory range mapped into an MMIO2 host window.
+ */
+typedef struct NEMLNXHOSTRANGE
+{
+    struct NEMLNXHOSTRANGE *pNext;
+    RTGCPHYS                GCPhys;
+    RTGCPHYS                cb;
+    uint8_t                *pbHost;
+    uint32_t                fSlotFlags;
+    uint16_t                idSlot;
+} NEMLNXHOSTRANGE;
+typedef NEMLNXHOSTRANGE *PNEMLNXHOSTRANGE;
+
+
+/**
  * Worker for nemR3NativeInit that gets the hypervisor capabilities.
  *
  * @returns VBox status code.
@@ -1083,6 +1098,14 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
 
 DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 {
+    /* The slots go away with the VM file descriptor, only the list is ours. */
+    while (pVM->nem.s.pHostRanges)
+    {
+        PNEMLNXHOSTRANGE const pRange = pVM->nem.s.pHostRanges;
+        pVM->nem.s.pHostRanges = pRange->pNext;
+        RTMemFree(pRange);
+    }
+
     /*
      * Per-cpu data
      */
@@ -1126,7 +1149,26 @@ DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 
 DECLHIDDEN(void) nemR3NativeReset(PVM pVM)
 {
+#ifdef VBOX_VMM_TARGET_X86
+    /*
+     * With the in-kernel APIC, KVM decides from its own MP state whether a vCPU
+     * runs, and a VM reset doesn't change that.  An AP that was running when
+     * the VM was reset would start executing the firmware next to the BSP
+     * instead of waiting for a SIPI, and a halted BSP would never start.  Put
+     * them in the power-on state (as done at creation).  We're on EMT(0) in
+     * the reset rendezvous, so no vCPU is in KVM_RUN.
+     */
+    if (pVM->nem.s.fKvmApic)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            struct kvm_mp_state MpState;
+            MpState.mp_state = idCpu == 0 ? (uint32_t)KVM_MP_STATE_RUNNABLE : (uint32_t)KVM_MP_STATE_INIT_RECEIVED;
+            int rcLnx = ioctl(pVM->apCpusR3[idCpu]->nem.s.fdVCpu, KVM_SET_MP_STATE, &MpState);
+            AssertLogRelMsg(rcLnx == 0, ("NEM: KVM_SET_MP_STATE on vCPU %u failed: errno=%d\n", idCpu, errno));
+        }
+#else
     RT_NOREF(pVM);
+#endif
 }
 
 
@@ -1224,24 +1266,128 @@ VMMR3_INT_DECL(bool) NEMR3IsMmio2DirtyPageTrackingSupported(PVM pVM)
 VMMR3_INT_DECL(bool) NEMR3IsHostRangeMappingSupported(PVM pVM)
 {
     RT_NOREF(pVM);
-    return false;
+    return true;
+}
+
+
+/**
+ * Registers (cb != 0) or removes (cb == 0) the KVM memory slot of a host range.
+ *
+ * @returns 0 on success, errno value on failure.
+ */
+static int nemR3LnxSetHostRangeSlot(PVM pVM, uint16_t idSlot, RTGCPHYS GCPhys, RTGCPHYS cb, uint8_t *pbHost,
+                                    uint32_t fSlotFlags)
+{
+    struct kvm_userspace_memory_region Region;
+    Region.slot             = idSlot;
+    Region.flags            = fSlotFlags;
+    Region.guest_phys_addr  = GCPhys;
+    Region.memory_size      = cb;
+    Region.userspace_addr   = (uintptr_t)pbHost;
+    if (ioctl(pVM->nem.s.fdVm, KVM_SET_USER_MEMORY_REGION, &Region) == 0)
+        return 0;
+    return errno ? errno : EINVAL;
+}
+
+
+/**
+ * Creates a memory slot for a host range and adds it to the list.
+ */
+static int nemR3LnxAddHostRange(PVM pVM, RTGCPHYS GCPhys, RTGCPHYS cb, uint8_t *pbHost, uint32_t fSlotFlags)
+{
+    PNEMLNXHOSTRANGE pRange = (PNEMLNXHOSTRANGE)RTMemAllocZ(sizeof(*pRange));
+    AssertReturn(pRange, VERR_NO_MEMORY);
+
+    uint16_t const idSlot = nemR3LnxMemSlotIdAlloc(pVM);
+    if (idSlot >= _32K)
+    {
+        RTMemFree(pRange);
+        return VERR_NEM_MAP_PAGES_FAILED;
+    }
+
+    int const iErr = nemR3LnxSetHostRangeSlot(pVM, idSlot, GCPhys, cb, pbHost, fSlotFlags);
+    if (iErr)
+    {
+        LogRelMax(16, ("NEM: Mapping host range %p at %RGp LB %RGp (slot %#x) failed: errno=%d\n",
+                       pbHost, GCPhys, cb, idSlot, iErr));
+        nemR3LnxMemSlotIdFree(pVM, idSlot);
+        RTMemFree(pRange);
+        return VERR_NEM_MAP_PAGES_FAILED;
+    }
+
+    pRange->GCPhys     = GCPhys;
+    pRange->cb         = cb;
+    pRange->pbHost     = pbHost;
+    pRange->fSlotFlags = fSlotFlags;
+    pRange->idSlot     = idSlot;
+    pRange->pNext      = pVM->nem.s.pHostRanges;
+    pVM->nem.s.pHostRanges = pRange;
+    return VINF_SUCCESS;
 }
 
 
 VMMR3_INT_DECL(int) NEMR3NotifyPhysHostRangeMap(PVM pVM, RTGCPHYS GCPhys, RTGCPHYS cb, void *pvHost, uint32_t fProt,
                                                 uint8_t *pu2State)
 {
-    RT_NOREF(pVM, GCPhys, cb, pvHost, fProt);
     *pu2State = UINT8_MAX;
-    return VERR_NOT_SUPPORTED;
+    AssertReturn(fProt & NEM_PAGE_PROT_READ, VERR_NEM_MAP_PAGES_FAILED);
+
+    /* KVM cannot make a slot non-executable, so NEM_PAGE_PROT_EXECUTE is ignored. */
+    return nemR3LnxAddHostRange(pVM, GCPhys, cb, (uint8_t *)pvHost,
+                                fProt & NEM_PAGE_PROT_WRITE ? 0 : KVM_MEM_READONLY);
 }
 
 
 VMMR3_INT_DECL(int) NEMR3NotifyPhysHostRangeUnmap(PVM pVM, RTGCPHYS GCPhys, RTGCPHYS cb, uint8_t *pu2State)
 {
-    RT_NOREF(pVM, GCPhys, cb);
     *pu2State = UINT8_MAX;
-    return VERR_NOT_SUPPORTED;
+
+    /*
+     * Delete every slot overlapping the range.  A slot cannot be shrunk, so the
+     * parts outside the range are mapped again afterwards.  Meanwhile, and if
+     * that fails, accesses to them exit and are emulated.
+     */
+    RTGCPHYS const     GCPhysEnd = GCPhys + cb;
+    PNEMLNXHOSTRANGE  *ppNext    = &pVM->nem.s.pHostRanges;
+    PNEMLNXHOSTRANGE   pRemoved  = NULL;
+    int                rc        = VINF_SUCCESS;
+    while (*ppNext)
+    {
+        PNEMLNXHOSTRANGE const pRange = *ppNext;
+        if (   pRange->GCPhys >= GCPhysEnd
+            || pRange->GCPhys + pRange->cb <= GCPhys)
+        {
+            ppNext = &pRange->pNext;
+            continue;
+        }
+
+        int const iErr = nemR3LnxSetHostRangeSlot(pVM, pRange->idSlot, pRange->GCPhys, 0 /*cb*/, pRange->pbHost, 0);
+        if (iErr)
+        {
+            LogRel(("NEM: Unmapping host range at %RGp LB %RGp (slot %#x) failed: errno=%d\n",
+                    pRange->GCPhys, pRange->cb, pRange->idSlot, iErr));
+            rc = VERR_NEM_UNMAP_PAGES_FAILED;
+            ppNext = &pRange->pNext;
+            continue;
+        }
+        nemR3LnxMemSlotIdFree(pVM, pRange->idSlot);
+        *ppNext       = pRange->pNext;
+        pRange->pNext = pRemoved;
+        pRemoved      = pRange;
+    }
+
+    while (pRemoved)
+    {
+        PNEMLNXHOSTRANGE const pRange = pRemoved;
+        pRemoved = pRange->pNext;
+        if (pRange->GCPhys < GCPhys)
+            nemR3LnxAddHostRange(pVM, pRange->GCPhys, GCPhys - pRange->GCPhys, pRange->pbHost, pRange->fSlotFlags);
+        if (pRange->GCPhys + pRange->cb > GCPhysEnd)
+            nemR3LnxAddHostRange(pVM, GCPhysEnd, pRange->GCPhys + pRange->cb - GCPhysEnd,
+                                 pRange->pbHost + (GCPhysEnd - pRange->GCPhys), pRange->fSlotFlags);
+        RTMemFree(pRange);
+    }
+    return rc;
 }
 
 
@@ -1261,9 +1407,11 @@ VMMR3_INT_DECL(int) NEMR3NotifyPhysMmioExMapEarly(PVM pVM, RTGCPHYS GCPhys, RTGC
     }
 
     /*
-     * Register MMIO2.
+     * Register MMIO2.  A host window has no memory of its own: its backed parts
+     * are mapped by NEMR3NotifyPhysHostRangeMap and the rest exits.
      */
-    if (fFlags & NEM_NOTIFY_PHYS_MMIO_EX_F_MMIO2)
+    if (   (fFlags & NEM_NOTIFY_PHYS_MMIO_EX_F_MMIO2)
+        && !(fFlags & NEM_NOTIFY_PHYS_MMIO_EX_F_HOST_WINDOW))
     {
         AssertReturn(pvMmio2, VERR_NEM_MAP_PAGES_FAILED);
         AssertReturn(puNemRange, VERR_NEM_MAP_PAGES_FAILED);
@@ -1322,6 +1470,15 @@ VMMR3_INT_DECL(int) NEMR3NotifyPhysMmioExUnmap(PVM pVM, RTGCPHYS GCPhys, RTGCPHY
          *        conforming (just modify RAM registrations in MM.cpp to test). */
         AssertLogRelMsgFailedReturn(("%RGp LB %RGp fFlags=%#x pvRam=%p pvMmio2=%p\n", GCPhys, cb, fFlags, pvRam, pvMmio2),
                                     VERR_NEM_UNMAP_PAGES_FAILED);
+    }
+
+    if (fFlags & NEM_NOTIFY_PHYS_MMIO_EX_F_HOST_WINDOW)
+    {
+        uint8_t u2State = UINT8_MAX;
+        int const rc = NEMR3NotifyPhysHostRangeUnmap(pVM, GCPhys, cb, &u2State);
+        if (pu2State)
+            *pu2State = u2State;
+        return rc;
     }
 
     if (fFlags & NEM_NOTIFY_PHYS_MMIO_EX_F_MMIO2)
