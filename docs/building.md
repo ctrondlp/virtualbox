@@ -21,7 +21,7 @@ The tree builds with VirtualBox's own build system, kBuild (`kmk`). The official
 3. The Qt GUI is built only with `VBOX_WITH_QTGUI` (without it the GUI front end is reported as "Invalid frontend name").
 4. `KBUILD_TYPE=release` or `debug` selects the build type; the numbers on this site come from a release build.
 
-The Windows build used Visual Studio, the Linux build GCC 15 under WSL2. The branches on the
+The Windows build used Visual Studio, the Linux build GCC 15 under WSL2 and GCC 16 on a Fedora 45 host ([below](#building-on-a-linux-host)). The branches on the
 [list of changes](changes.html) each build on their own only if they do not depend on another one (the table says which are
 stacked); the safest source is the integration branch, which has them all.
 
@@ -54,6 +54,29 @@ kernel, and nothing raises the system timer to 1 ms. So the halt, wake-up and ti
 (halt polling, high resolution waits, timer lateness) can differ on an official build with the driver, while per-exit costs
 and fixes in the emulator carry over. Where the stock 7.2.20 release was measured too, the speed page says so.
 
+## Building on a Linux host
+
+A release build with the Qt GUI was made and run on Fedora 45 (GCC 16, Python 3.15), driverless, so VMs run on KVM. Besides
+the packages the build instructions name, the iPXE ROM step needs the Perl module `FindBin` (`perl-FindBin` on Fedora).
+These settings in `LocalConfig.kmk` were needed on that system:
+
+| Setting | Why |
+|---|---|
+| `VBOX_WITH_DRIVERLESS_FORCED := 1`, `VBOX_WITHOUT_HARDENING := 1` | run on KVM without the kernel modules |
+| `VBOX_WITHOUT_LINUX_TEST_BUILDS := 1` | the kernel module test build needs headers for the running kernel |
+| `VBOX_SVN_REV := <number>` | a git checkout does not give the build a revision; take the latest `svn:sync-xref-src-repo-rev` in the history |
+| `VBOX_WITH_WARNINGS_AS_ERRORS :=` | GCC 16 warns about code that older compilers accept |
+| `PATH_SDK_QT6_INC := /usr/include/qt6` | `configure.py` writes the `QtCore` subdirectory here |
+| `VBOX_WITH_WEBSERVICES :=` | the generated web service code does not compile with Fedora's gSOAP |
+| `<target>_LDFLAGS.linux += -Wl,-z,notext` for `VMMR0`, `VBoxDTraceR0`, `tstLdrObjR0`, `tstRTR0Timer`, `tstRTR0ThreadPreemption` | the linker refuses the ring-0 modules otherwise; they are not loaded when driverless |
+
+Fedora's `kBuild` package also works, through a directory that has the layout `configure.py` expects (its `bin/linux.amd64`
+pointing at `/usr/bin/kmk*` and the rest at `/usr/share/kBuild`), passed with `--with-kbuild-path`.
+
+What works driverless on a Linux host is the same list as above: no bridged, host-only or internal networking and no USB
+passthrough, plain NAT works. Saving, restoring and resetting VMs need the two KVM fixes on the
+[list of changes](changes.html#correctness-fixes).
+
 ## Other limits of an unofficial build
 
 * **Saved settings are newer than the release can read.** This tree writes VM settings files that official VirtualBox 7.2.20
@@ -65,6 +88,6 @@ and fixes in the emulator carry over. Where the stock 7.2.20 release was measure
 * **Guest Additions** come from the matching release; they are not rebuilt unless you build them.
 * **Not tested in an unofficial build:** the Extension Pack (USB 2/3, RDP, disk encryption, PXE boot), the VirtualBox web
   service, hardening and the installer packages. Treat them as unavailable unless you try them.
-* **Cross-platform:** the measurements are from one Windows 11 host, with a Linux debug build checked for compile errors in
-  WSL2. Linux and macOS hosts, and Arm hosts, were not run.
+* **Cross-platform:** the measurements are from one Windows 11 host. A Linux release build runs on a Fedora 45 host (see
+  below); macOS hosts and Arm hosts were not run.
 * This is a development tree, and no change here has been through Oracle's own test and release process.

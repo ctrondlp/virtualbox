@@ -170,6 +170,34 @@ Signing in to Steam, downloading a game and starting Team Fortress 2 with Vulkan
 session, host graphics cards other than NVIDIA, and Linux hosts (the device logs that OpenGL is not implemented there and
 stays with Vulkan).
 
+## Linux hosts
+
+Vulkan through virtio-gpu also works on a Linux host, where VirtualBox runs on KVM. Branch `nem-linux-host-window` on the
+[list of changes](changes.html) adds what was missing: the KVM back end can now map the host GPU memory the renderer hands
+out into the guest (before, the device stayed 2D with "Host windows are not supported in this execution mode"), and the
+device uses the distribution's `libvirglrenderer.so.1` when none is installed next to VirtualBox, so no `RendererPath` is
+needed.
+
+Tested on a Fedora 45 host (Intel UHD 630, and a Quadro P620 on the open source nouveau/NVK driver) with a Fedora 45 guest,
+4 virtual CPUs, Mesa 26.2 in the guest and Fedora's virglrenderer 1.3.0 on the host:
+
+| | Intel UHD 630 | Quadro P620 (NVK) |
+|---|---|---|
+| Listed by `vulkaninfo` in the guest | yes | yes |
+| vkmark, off-screen (vertex, texture, cube, shading) | 6,130 | 2,464 |
+| Mapped memory written by the guest, copied on the GPU, checked by the guest (50 rounds of 2 × 64 MB) | no errors, read back at 6.3 GB/s | no errors, read back at 3.9 GB/s |
+
+* The memory test also passed with four programs at once, with programs killed with `kill -9` in the middle, after saving
+  and restoring the VM and after a reset; the device held no mappings afterwards.
+* **Saving and resetting a VM on a Linux host did not work before, with any graphics card.** A restored guest froze (its
+  disk, network and keyboard stopped responding) and a reset while the guest was busy ended in a guru meditation or a VM
+  that never started again. Both are bugs in VirtualBox's KVM back end, also in unmodified upstream, and are fixed in
+  `ioapic-restore-apic-routes` and `nem-linux-reset-mp-state` (planned for upstream).
+* Allocations that need more than about 60–80 % of the host visible window fail in the guest with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`; a larger window (`VBoxManage modifyvm --host-visible-size`) moves the limit.
+* Not tested on Linux hosts yet: llama.cpp and the other benchmarks above, NVIDIA's own driver, AMD cards, and OpenGL
+  (virgl), which is still implemented for Windows hosts only.
+
 ## A simulated Wi-Fi adapter
 
 SteamOS 3.8 has a bug on machines without a Wi-Fi adapter: when Steam starts in Game mode, a system helper stops the
@@ -279,7 +307,8 @@ device was empty again and the VM was still running; on a fresh guest the guest 
   guest support).
 * Generation speed is 44–71 % of running the model on the host (see above), more for larger models. Prompt processing is
   65–99 %.
-* The results were measured on a Windows host with an NVIDIA card and a development build without the kernel driver.
+* The results were measured on a Windows host with an NVIDIA card and a development build without the kernel driver;
+  on Linux hosts Vulkan works but was only tested with Intel and nouveau/NVK and simple programs ([Linux hosts](#linux-hosts)).
 * The VM state cannot be saved while a guest program uses Vulkan or OpenGL on the host card, and there is one monitor.
 * OpenGL (virgl) works on Windows hosts only and was tested with an NVIDIA card and SteamOS guests only.
 * Zink (OpenGL over Vulkan) needs a recent guest Mesa. Fedora 44's 26.0.3 fails with "failed to choose pdev" (the Venus device

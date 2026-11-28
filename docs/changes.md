@@ -45,6 +45,8 @@ in this fork.
 | `nem-win-restore-drx-after-debugging` | VMM/NEM/win: Reload the guest's debug registers after debugging | Planned for upstream |
 | `virtio-core-restore-queue-select` | VirtIO: Don't refuse to restore a queue select the guest may validly have written | Planned for upstream |
 | `hda-dpbase-upper-half` | Linux guests on the HD Audio controller were silent when their DMA position buffer was above 4 GB of guest memory: writing the lower address register dropped the upper half | Planned for upstream ([details](virtio-gpu.html#opengl-for-steamos-game-mode-and-desktop)) |
+| `ioapic-restore-apic-routes` | Linux hosts (KVM): a guest froze after its saved state was restored, because KVM no longer reported the end of level triggered interrupts (disk, network, ACPI) to the I/O APIC | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
+| `nem-linux-reset-mp-state` | Linux hosts (KVM): resetting a VM whose CPUs were busy crashed it or left it without a running CPU, because KVM kept the run state of the CPUs across the reset | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
 
 ## Storage and boot
 
@@ -72,6 +74,7 @@ in this fork.
 |---|---|---|
 | `virtio-gpu-device` | A virtio-gpu graphics device: 2D display and Vulkan 3D (Venus) for Linux guests, with the EFI driver, API, GUI and VBoxManage support; a compute-only second GPU next to VMSVGA, a limit for the host GPU memory a guest can take, saved states while no Vulkan program runs, and a halt poll hint that makes LLM token generation 60-80% faster (see the virtio-gpu page) | local: large and experimental, may be offered later ([virtio-gpu page](virtio-gpu.html)) |
 | `virtio-gpu-virgl` | OpenGL (virgl) next to Vulkan on the virtio-gpu device, so guests that draw with OpenGL and composite with Vulkan work: stock SteamOS runs Game mode and the Plasma desktop (off by default, turned on with extra data) | local: experimental, Windows hosts only so far ([virtio-gpu page](virtio-gpu.html#opengl-for-steamos-game-mode-and-desktop)) |
+| `nem-linux-host-window` | Vulkan through virtio-gpu on Linux hosts: the KVM backend maps the host GPU memory into the guest, and the device finds the renderer library of the distribution | local: needed by the virtio-gpu device, which stays in this fork for now ([virtio-gpu page](virtio-gpu.html#linux-hosts)) |
 | `vmsvga-dx11-gpu-select` | Devices/Graphics/VMSVGA: Create the DX11 device on the high performance GPU, selectable with VMSVGA3dAdapter | Planned for upstream |
 | `devvga-wide-scanline` | DevVGA: Check all pages of a scanline for changes in wide display modes | Planned for upstream |
 
