@@ -205,6 +205,7 @@
 #include <iprt/critsect.h>
 #include <iprt/list.h>
 #include <iprt/mem.h>
+#include <iprt/file.h>
 #include <iprt/path.h>
 #include <iprt/string.h>
 #include <iprt/thread.h>
@@ -4947,6 +4948,25 @@ static DECLCALLBACK(int) vgpuR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
                 rc = RTPathAppPrivateArch(szPath, sizeof(szPath));
                 if (RT_SUCCESS(rc))
                     rc = RTPathAppend(szPath, sizeof(szPath), VIRTIOGPU_RENDERER_DEFAULT_NAME);
+#ifdef RT_OS_LINUX
+                /* Not shipped with VirtualBox: use the distribution's library.  Only
+                   fixed system directories, never a library search path. */
+                if (RT_SUCCESS(rc) && !RTFileExists(szPath))
+                {
+                    static const char * const s_apszSystemDirs[] =
+                    { "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib" };
+                    for (unsigned i = 0; i < RT_ELEMENTS(s_apszSystemDirs); i++)
+                    {
+                        char szSystem[RTPATH_MAX];
+                        int const rc2 = RTPathJoin(szSystem, sizeof(szSystem), s_apszSystemDirs[i], VIRTIOGPU_RENDERER_DEFAULT_NAME);
+                        if (RT_SUCCESS(rc2) && RTFileExists(szSystem))
+                        {
+                            rc = RTStrCopy(szPath, sizeof(szPath), szSystem);
+                            break;
+                        }
+                    }
+                }
+#endif
             }
             AssertRCReturn(rc, rc);
 

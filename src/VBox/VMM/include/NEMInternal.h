@@ -247,6 +247,9 @@ typedef struct NEM
     uint16_t                    idPrevSlot;
     /** Memory slot ID allocation bitmap. */
     uint64_t                    bmSlotIds[_32K / 8 / sizeof(uint64_t)];
+    /** Host memory ranges mapped into MMIO2 host windows, one memory slot each
+     * (NEMLNXHOSTRANGE list).  Protected by the PGM lock. */
+    R3PTRTYPE(struct NEMLNXHOSTRANGE *) pHostRanges;
 
 #elif defined(RT_OS_WINDOWS)
     /** Set if we've created the EMTs. */
