@@ -39,6 +39,7 @@ in this fork.
 |---|---|---|
 | `nem-linux-arch-caps` | The guest gets the IA32_ARCH_CAPABILITIES value KVM supports (it read 0 and assumed every CPU bug, so Linux enabled PTI and buffer clearing), and the speculation control features with KVM handling their MSRs: the same mitigations as on the host, and wake-ups between CPUs 20-40 % faster | local for now ([speed page](speed.html#13-linux-hosts-kvm-guests-no-longer-assume-every-cpu-bug)) |
 | `nem-linux-large-pages` | Guest RAM in transparent huge pages by default on KVM: random memory accesses about 30 % faster, the same as QEMU/KVM | local for now ([speed page](speed.html#14-linux-hosts-kvm-guest-ram-in-huge-pages)) |
+| `vmmdev-guest-heartbeat-off` | The guest may no longer turn on heartbeat checking unless configured (GuestHeartbeat): the vboxguest driver in the Linux kernel arms its heartbeat timer in the past, so one guest CPU took 1000 timer interrupts and VMMDev requests a second and never went fully idle | local for now ([speed page](speed.html#15-linux-guests-one-cpu-no-longer-ticks-1000-times-a-second)) |
 
 ## Correctness fixes
 

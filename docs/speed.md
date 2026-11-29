@@ -289,8 +289,8 @@ Fedora 45 guest with 4 virtual CPUs on a Fedora 45 host (Core i7-10750H):
 | Spectre v2, retbleed, store bypass | retpolines, vulnerable, vulnerable | enhanced IBRS, enhanced IBRS, SSBD | the same as after |
 | Futex ping-pong between two virtual CPUs | about 137k per second | 145-230k per second | 200-235k per second |
 
-The ping-pong result varies from boot to boot even with the virtual CPUs pinned to separate host cores (some boots stay
-near 145k, most reach 210-230k); the cause is not found yet. QEMU's numbers come from its default `-cpu host`, which also
+The ping-pong result varied from boot to boot even with the virtual CPUs pinned to separate host cores (some pairs of
+CPUs stayed near 145k); the cause was the guest driver bug in item 15. QEMU's numbers come from its default `-cpu host`, which also
 offers the guest some paravirtual features VirtualBox doesn't (PV IPIs, PV TLB flush, TSC deadline timer).
 
 ## 14. Linux hosts (KVM): guest RAM in huge pages
@@ -307,6 +307,28 @@ KVM maps the RAM with 2 MB pages. Same host and guest, virtual CPUs pinned:
 | 4 KiB random disk reads, queue depth 32 | 16.6k per second | 17.9k per second | 18.7k per second |
 
 Timers, ping-pong and the other disk results did not change.
+
+## 15. Linux guests: one CPU no longer ticks 1000 times a second
+
+*Branch:* `vmmdev-guest-heartbeat-off`
+
+Every Linux guest loads the `vboxguest` driver that comes with the Linux kernel when the VirtualBox guest device is there.
+That driver rearms its heartbeat timer with `mod_timer(&timer, msecs_to_jiffies(interval))`: the interval is taken as an
+absolute time, which lies in the past once the guest is up, so the timer fires on every tick of one CPU, about 1000 times a
+second, and sends the host a request each time. That CPU never stops its tick when idle. Which CPU it is changes from boot
+to boot, which is why the ping-pong results above varied: every pair of CPUs that included it was about 30 % slower.
+
+The guest device now refuses to turn on heartbeat checking unless `VBoxManage setextradata <vm>
+VBoxInternal/Devices/VMMDev/0/Config/GuestHeartbeat 1` is set. The kernel driver and VirtualBox's own Guest Additions both
+carry on without it; what is lost is the host's "guest seems to be unresponsive" log message. This affects Linux guests on
+every host, not only on Linux; it was found and measured on KVM.
+
+| Fedora 45 guest, 4 virtual CPUs pinned to separate host cores | Before | After |
+|---|---|---|
+| Timer interrupts on the busiest CPU while idle | about 1000 per second | 11-63 per second |
+| Ping-pong between two CPUs, 4 boots x 4 pairs | 141-151k for pairs with the ticking CPU, 190-230k for the others | 176-278k for every pair |
+
+Not tested: Windows guests with the Guest Additions installed, Linux guests with VirtualBox's own Guest Additions.
 
 ## Measured guidance (no code change)
 
