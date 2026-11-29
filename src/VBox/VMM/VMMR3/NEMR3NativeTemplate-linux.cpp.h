@@ -1077,6 +1077,22 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
 
 #ifdef VBOX_VMM_TARGET_X86
     /*
+     * Offer the guest the speculation control features (IBRS, IBPB, STIBP, SSBD,
+     * flush L1D) unless /NEM/SpecCtrl says otherwise.  KVM handles the MSRs in
+     * the kernel and with the real hardware register (see the MSR filter in
+     * nemR3NativeInitCompletedRing3), which ring-3 can't.  Without them a Linux
+     * guest falls back on retpolines and reports itself vulnerable to
+     * speculative store bypass and retbleed.  /CPUM/SpecCtrl (the VM setting)
+     * also turns them on; this only changes the default for KVM.
+     */
+    bool fSpecCtrl = true;
+    int rc = CFGMR3QueryBoolDef(CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM"), "SpecCtrl", &fSpecCtrl, true);
+    AssertLogRelRCReturn(rc, rc);
+    if (   fSpecCtrl
+        && !CPUMR3GetGuestCpuIdFeature(pVM, CPUMCPUIDFEATURE_SPEC_CTRL))
+        CPUMR3SetGuestCpuIdFeature(pVM, CPUMCPUIDFEATURE_SPEC_CTRL);
+
+    /*
      * Give CPUM the IA32_ARCH_CAPABILITIES value KVM supports, so the guest
      * learns which CPU bugs it doesn't have (RDCL_NO, MDS_NO, ...).  Without
      * this the guest reads 0 and assumes it has all of them: a Linux guest
