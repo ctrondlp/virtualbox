@@ -151,6 +151,8 @@ static DECLCALLBACK(int) apicR3KvmSetBaseMsr(PVMCPUCC pVCpu, uint64_t u64BaseMsr
 {
     VMCPU_ASSERT_EMT_OR_NOT_RUNNING(pVCpu);
     PKVMAPICCPU pKvmApicCpu = VMCPU_TO_KVMAPICCPU(pVCpu);
+    if (pKvmApicCpu->uApicBaseMsr != u64BaseMsr)
+        ASMAtomicWriteU32(&pKvmApicCpu->uLogicalIdCache, 0); /* Mode or enable changed, see apicR3KvmBusDeliver. */
     pKvmApicCpu->uApicBaseMsr = u64BaseMsr;
     return VINF_SUCCESS;
 }
@@ -370,6 +372,65 @@ static DECLCALLBACK(void) apicR3KvmUpdatePendingInterrupts(PVMCPUCC pVCpu)
 }
 
 
+/** KVMAPICCPU::uLogicalIdCache: the entry is valid. */
+#define KVMAPIC_LOGICAL_ID_VALID        RT_BIT_32(31)
+
+/**
+ * Caches the logical APIC ID and destination model of a vCPU from its APIC page
+ * (KVM_GET_LAPIC layout), for apicR3KvmBusDeliver.
+ *
+ * @param   pKvmApicCpu     The KVM APIC per CPU data.
+ * @param   pPage           The APIC page, as KVM keeps it.
+ */
+static void apicR3KvmCacheLogicalId(PKVMAPICCPU pKvmApicCpu, PCXAPICPAGE pPage)
+{
+    uint32_t uCache = 0;
+    if (   (pKvmApicCpu->uApicBaseMsr & MSR_IA32_APICBASE_EN)
+        && !XAPIC_IN_X2APIC_MODE(pKvmApicCpu->uApicBaseMsr))
+        uCache = KVMAPIC_LOGICAL_ID_VALID
+               | ((uint32_t)pPage->dfr.u.u4Model << 8)
+               | pPage->ldr.u.u8LogicalApicId;
+    ASMAtomicWriteU32(&pKvmApicCpu->uLogicalIdCache, uCache);
+}
+
+
+/**
+ * @callback_method_impl{FNVMMEMTRENDEZVOUS,
+ *      Each EMT caches the logical APIC ID of its own vCPU.}
+ *
+ * The EMT is outside KVM_RUN here, so KVM_GET_LAPIC on its own vCPU can't
+ * block on another thread.
+ */
+static DECLCALLBACK(VBOXSTRICTRC) apicR3KvmCacheLogicalIdRendezvous(PVM pVM, PVMCPU pVCpu, void *pvUser)
+{
+    RT_NOREF(pVM, pvUser);
+    PKVMAPICCPU pKvmApicCpu = VMCPU_TO_KVMAPICCPU(pVCpu);
+    struct kvm_lapic_state KvmPage;
+    if (ioctl(pKvmApicCpu->iFdVCpu, KVM_GET_LAPIC, &KvmPage) == 0)
+        apicR3KvmCacheLogicalId(pKvmApicCpu, (PCXAPICPAGE)&KvmPage.regs[0]);
+    else
+        ASMAtomicWriteU32(&pKvmApicCpu->uLogicalIdCache, 0);
+    return VINF_SUCCESS;
+}
+
+
+/**
+ * Checks whether a cached logical APIC ID is addressed by an xAPIC logical
+ * destination.
+ */
+DECLINLINE(bool) apicR3KvmLogicalIdMatches(uint32_t uCache, uint8_t uDest)
+{
+    uint8_t const uId    = (uint8_t)uCache;
+    uint8_t const uModel = (uint8_t)((uCache >> 8) & 0xf);
+    if (uModel == XAPICDESTFORMAT_FLAT)
+        return RT_BOOL(uDest & uId);
+    if (uModel == XAPICDESTFORMAT_CLUSTER)
+        return !((uDest ^ uId) & XAPIC_LDR_CLUSTERED_CLUSTER_ID)
+            && (uDest & uId & XAPIC_LDR_CLUSTERED_LOGICAL_ID);
+    return false;
+}
+
+
 /**
  * @interface_method_impl{PDMAPICBACKEND,pfnBusDeliver}
  */
@@ -383,6 +444,58 @@ static DECLCALLBACK(int) apicR3KvmBusDeliver(PVMCC pVM, uint8_t uDest, uint8_t u
           apicCommonGetDeliveryModeName((XAPICDELIVERYMODE)uDeliveryMode), uVector, uSrcTag));
 
     PKVMAPIC pKvmApic = VM_TO_KVMAPIC(pVM);
+
+    /*
+     * Lowest priority delivery to several CPUs: pick one ourselves, in turn.
+     *
+     * KVM picks the target by hashing the vector (the kvm.vector_hashing module
+     * parameter, on by default), so an I/O APIC pin always interrupts the same
+     * vCPU.  With a level triggered pin that stays asserted until a DPC or
+     * bottom half running on that very vCPU has processed the device, the
+     * interrupt is delivered again right after each EOI and the deferred work
+     * never runs: Windows 10 on the NVMe controller (pin based interrupts)
+     * hung at boot with one vCPU taking ~180k interrupts per second.  Rotating
+     * over the addressed CPUs, as KVM does without vector hashing, lets the
+     * deferred work finish elsewhere.  Only for the xAPIC logical destination
+     * models, using the logical IDs the EMTs cached; anything we don't know
+     * well enough is left to KVM.
+     */
+    if (   uDeliveryMode == XAPICDELIVERYMODE_LOWEST_PRIO
+        && uDestMode == XAPICDESTMODE_LOGICAL
+        && pVM->cCpus > 1)
+    {
+        uint32_t cMatches = 0;
+        uint32_t uModel   = UINT32_MAX;
+        bool     fMixed   = false;
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            uint32_t const uCache = ASMAtomicReadU32(&VMCPU_TO_KVMAPICCPU(pVM->apCpusR3[idCpu])->uLogicalIdCache);
+            if (!(uCache & KVMAPIC_LOGICAL_ID_VALID))
+                continue;
+            if (uModel == UINT32_MAX)
+                uModel = (uCache >> 8) & 0xf;
+            else if (uModel != ((uCache >> 8) & 0xf))
+                fMixed = true;
+            if (apicR3KvmLogicalIdMatches(uCache, uDest))
+                cMatches++;
+        }
+        if (!fMixed && cMatches >= 2)
+        {
+            uint32_t iPick = ASMAtomicIncU32(&pKvmApic->uLowPrioNext) % cMatches;
+            for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+            {
+                uint32_t const uCache = ASMAtomicReadU32(&VMCPU_TO_KVMAPICCPU(pVM->apCpusR3[idCpu])->uLogicalIdCache);
+                if (   (uCache & KVMAPIC_LOGICAL_ID_VALID)
+                    && apicR3KvmLogicalIdMatches(uCache, uDest)
+                    && iPick-- == 0)
+                {
+                    uDest         = (uint8_t)uCache;   /* Only this CPU's logical ID... */
+                    uDeliveryMode = XAPICDELIVERYMODE_FIXED;
+                    break;
+                }
+            }
+        }
+    }
 
     struct kvm_msi KvmMsi; RT_ZERO(KvmMsi);
     KvmMsi.address_lo =   VBOX_MSI_ADDR_BASE
@@ -583,6 +696,12 @@ static DECLCALLBACK(int) apicR3KvmIoApicRteChanged(PVMCC pVM, uint8_t u8IoApicPi
             LogRelMax(10, ("APIC/KVM: Setting IO-APIC routes failed: %Rrc", rc));
             return rc;
         }
+
+        /* The guest has set up its logical APIC IDs by the time it routes a level
+           triggered pin to them: let every EMT cache its own for apicR3KvmBusDeliver. */
+        if (   uDeliveryMode == XAPICDELIVERYMODE_LOWEST_PRIO
+            && VMMGetCpu(pVM) != NULL)
+            VMMR3EmtRendezvous(pVM, VMMEMTRENDEZVOUS_FLAGS_TYPE_ALL_AT_ONCE, apicR3KvmCacheLogicalIdRendezvous, NULL);
     }
 
     return VINF_SUCCESS;
@@ -976,6 +1095,7 @@ static DECLCALLBACK(int) apicR3KvmLoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, 
             LogRelMax(10, ("APIC/KVM: Calling KVM_SET_LAPIC failed failed: %Rrc", rc));
             return rc;
         }
+        apicR3KvmCacheLogicalId(pKvmApicCpu, (PCXAPICPAGE)pKvmApicPage);
     }
 
     return rc;
@@ -1059,6 +1179,9 @@ static void apicR3HKvmResetCpu(PVMCPUCC pVCpu, bool fResetApicBaseMsr)
      */
     RT_BZERO(&pXApicPage->id, sizeof(pXApicPage->id));
     pXApicPage->id.u8ApicId = pVCpu->idCpu;
+
+    /* The guest sets the logical ID again. */
+    ASMAtomicWriteU32(&VMCPU_TO_KVMAPICCPU(pVCpu)->uLogicalIdCache, 0);
 }
 
 
