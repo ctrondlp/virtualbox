@@ -48,6 +48,7 @@ in this fork.
 | `ioapic-restore-apic-routes` | Linux hosts (KVM): a guest froze after its saved state was restored, because KVM no longer reported the end of level triggered interrupts (disk, network, ACPI) to the I/O APIC | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
 | `nem-linux-reset-mp-state` | Linux hosts (KVM): resetting a VM whose CPUs were busy crashed it or left it without a running CPU, because KVM kept the run state of the CPUs across the reset | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
 | `nem-linux-timer-wakeup` | Linux hosts (KVM): Windows guests ran with their clock at a fraction of real time, Setup stalled and resets crawled, because the timer EMT was not woken from KVM when a timer came due and could lose the wake-up altogether | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-lowprio-rr` | Linux hosts (KVM): Windows on the NVMe controller of a BIOS VM hung at boot in an interrupt storm, because KVM sent every lowest priority interrupt of a pin to the same CPU; the CPU is now picked in turn | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 
 ## Storage and boot
 

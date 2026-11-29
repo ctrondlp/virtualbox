@@ -83,11 +83,13 @@ time, Setup stopped at "Copying Windows files (0%)" and a reset ended in a crawl
 time (62.75 s in 62.88 s), boots to the desktop in about 20 s and survives saving, restoring and resets with all CPUs busy.
 Linux guests did not need it (their clock interrupt is the APIC timer inside KVM) and are unchanged.
 
+**Windows on an NVMe disk** needs a fourth, `nem-linux-lowprio-rr`. KVM sent every interrupt of the NVMe pin to the same CPU
+(it picks the target of a lowest priority interrupt by hashing the vector), where Windows' NVMe driver still had its deferred
+work to do: the pin stayed asserted, that CPU took about 180,000 interrupts a second and the boot stopped at the logo. The
+APIC now picks the CPU in turn; Windows boots from NVMe in 16 to 31 s and reads and writes 256 MB in about 0.8 s.
+
 Still open on a Linux host:
 
-* **Windows on an NVMe disk.** The BIOS boots it from NVMe, but then one CPU spins in Windows' NVMe interrupt handler with
-  interrupts off, and the boot never finishes. Windows uses the controller's legacy interrupt line there (no MSI). The same
-  configuration works on a Windows host; SATA works on Linux.
 * **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
   which waits for a CPU halted inside KVM that only that thread's timers would wake. Avoid it on Linux hosts for now.
 * Hyper-V enlightenments (and so the synthetic timers) are turned off for guests on the KVM backend, so that change cannot
