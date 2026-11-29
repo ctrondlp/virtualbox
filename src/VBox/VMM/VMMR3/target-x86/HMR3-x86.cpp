@@ -260,6 +260,33 @@ static const char *hmR3CfgVmxApicvLvlEnumToStr(HMVMXAPICVLVL enmApicvLvl)
 
 
 /**
+ * Whether guest RAM should be backed by large pages when NEM is used.
+ *
+ * On Linux (KVM) the RAM is then backed by transparent huge pages, which lets
+ * KVM map it with 2 MB pages and makes random memory accesses in the guest
+ * about 30 % faster (measured on a Comet Lake host: 160 -> 111 ns per access
+ * over 2 GB, the same as QEMU/KVM).  So they are used there unless
+ * /NEM/LargePages is false; /HM/EnableLargePages (the VM setting) still turns
+ * them on everywhere.
+ *
+ * @returns true if large pages should be used.
+ * @param   pVM     The cross context VM structure.
+ */
+static bool hmR3NemWantsLargePages(PVM pVM)
+{
+    bool fLargePages = pVM->hm.s.fLargePages;
+#ifdef RT_OS_LINUX
+    if (!fLargePages)
+    {
+        int rc = CFGMR3QueryBoolDef(CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM"), "LargePages", &fLargePages, true);
+        AssertLogRelRC(rc);
+    }
+#endif
+    return fLargePages;
+}
+
+
+/**
  * Initializes the HM.
  *
  * This is the very first component to really do init after CFGM so that we can
@@ -734,7 +761,7 @@ VMMR3_INT_DECL(int) HMR3Init(PVM pVM)
                     rc = VINF_SUCCESS;
 
                     /* For some reason, HM is in charge or large pages. Make sure to enable them: */
-                    PGMSetLargePageUsage(pVM, pVM->hm.s.fLargePages);
+                    PGMSetLargePageUsage(pVM, hmR3NemWantsLargePages(pVM));
                 }
             }
 
@@ -770,7 +797,7 @@ VMMR3_INT_DECL(int) HMR3Init(PVM pVM)
             if (RT_SUCCESS(rc))
             {
                 /* For some reason, HM is in charge or large pages. Make sure to enable them: */
-                PGMSetLargePageUsage(pVM, pVM->hm.s.fLargePages);
+                PGMSetLargePageUsage(pVM, hmR3NemWantsLargePages(pVM));
             }
             else if (!fFallbackToIEM || rc != VERR_NEM_NOT_AVAILABLE)
                 return rc;
