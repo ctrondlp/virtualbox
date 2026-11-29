@@ -348,6 +348,26 @@ after a restore or resume, once the guest TSC has been put back.
 Ping-pong between CPUs did not change beyond its usual spread. Checked: save/restore and pause/resume with timers running on
 every CPU, VM reset with busy CPUs, Windows 10 boot and clock.
 
+## 17. Linux hosts (KVM): PV IPIs, steal time and PV TLB flush
+
+*Branch:* `nem-linux-kvm-pv`
+
+With the KVM paravirtualization interface (the default for Linux guests), the guest got the clock, PV EOI and PV unhalt.
+KVM implements more of the interface in the kernel when its APIC is used, and QEMU offers it: an IPI hypercall that sends
+an IPI to many CPUs with one exit, a sched-yield hypercall, and steal time, which tells the guest which virtual CPUs the host
+has preempted. With steal time comes the PV TLB flush: the guest skips the flush IPI to a preempted virtual CPU and KVM
+flushes before running it again, instead of the guest waiting for a CPU that is not running. These are now offered on KVM
+(`VBoxInternal/NEM/KvmPvFeatures` = 0 turns them off). The steal-time area is kept in saved states, because the guest leaves
+flushes to the host there, and is turned off on VM reset.
+
+| Fedora 45 guest, 4 virtual CPUs pinned, 2 boots each | Off | On |
+|---|---|---|
+| Unmaps per second with 3 other CPUs in the same process (TLB shootdowns), idle host | 142-150k | 147-150k |
+| The same with a busy loop on each host core the virtual CPUs run on | 2.9-5.9k | **55.6-59.3k** |
+
+The gain is for hosts where the virtual CPUs compete with other work for host CPUs; on an idle host the numbers are the
+same. The guest also sees its steal time in `top` and `/proc/stat` now.
+
 ## Measured guidance (no code change)
 
 For guests on this host, from a Debian 13 guest with 8 virtual CPUs:

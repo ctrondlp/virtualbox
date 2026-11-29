@@ -41,6 +41,7 @@ in this fork.
 | `nem-linux-large-pages` | Guest RAM in transparent huge pages by default on KVM: random memory accesses about 30 % faster, the same as QEMU/KVM | local for now ([speed page](speed.html#14-linux-hosts-kvm-guest-ram-in-huge-pages)) |
 | `vmmdev-guest-heartbeat-off` | The guest may no longer turn on heartbeat checking unless configured (GuestHeartbeat): the vboxguest driver in the Linux kernel arms its heartbeat timer in the past, so one guest CPU took 1000 timer interrupts and VMMDev requests a second and never went fully idle | local for now ([speed page](speed.html#15-linux-guests-one-cpu-no-longer-ticks-1000-times-a-second)) |
 | `nem-linux-tsc-deadline` | The guest gets the TSC-deadline mode of the KVM in-kernel APIC timer: one MSR write per timer, handled in the kernel; timer wake-ups about 4 % more frequent and 8 % less late, slightly ahead of QEMU/KVM | local for now ([speed page](speed.html#16-linux-hosts-kvm-the-tsc-deadline-timer)) |
+| `nem-linux-kvm-pv` | The guest gets the PV IPIs, PV sched yield, steal time and PV TLB flush KVM implements in the kernel, as with QEMU: TLB shootdowns 10-20 times faster when the host CPUs are busy with other work | local for now ([speed page](speed.html#17-linux-hosts-kvm-pv-ipis-steal-time-and-pv-tlb-flush)) |
 
 ## Correctness fixes
 
