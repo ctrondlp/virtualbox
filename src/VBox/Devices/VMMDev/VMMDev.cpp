@@ -669,6 +669,25 @@ static int vmmDevReqHandler_HeartbeatConfigure(PPDMDEVINS pDevIns, PVMMDEV pThis
 
     pReq->cNsInterval = pThis->cNsHeartbeatInterval;
 
+    /*
+     * Turning heartbeat checking on is refused unless configured (GuestHeartbeat).
+     *
+     * The vboxguest driver in the Linux kernel rearms its heartbeat timer with
+     * mod_timer(&timer, msecs_to_jiffies(interval)), i.e. with the interval as an
+     * absolute expiry, which is in the past once the guest is up.  So the timer
+     * fires on every tick of one CPU, about 1000 times a second: that CPU never
+     * stops its tick when idle and makes ~1000 VMMDev requests a second.  On a
+     * KVM host this made wakeups between that CPU and the others about 30 % slower,
+     * and it costs on every host.  Both that driver and our own Guest Additions
+     * driver carry on without the heartbeat when this request fails; all we lose
+     * is the "guest seems to be unresponsive" release log message.
+     */
+    if (pReq->fEnabled && !pThis->fHeartbeatAllowed)
+    {
+        LogRelMax(4, ("VMMDev: Not turning on guest heartbeat checking (GuestHeartbeat is off)\n"));
+        return VERR_NOT_SUPPORTED;
+    }
+
     if (pReq->fEnabled != pThis->fHeartbeatActive)
     {
         ASMAtomicWriteBool(&pThis->fHeartbeatActive, pReq->fEnabled);
@@ -4938,6 +4957,7 @@ static DECLCALLBACK(int) vmmdevConstruct(PPDMDEVINS pDevIns, int iInstance, PCFG
                                   "GuestCoreDumpEnabled|"
                                   "GuestCoreDumpDir|"
                                   "GuestCoreDumpCount|"
+                                  "GuestHeartbeat|"
                                   "HeartbeatInterval|"
                                   "HeartbeatTimeout|"
                                   "MmioReq|"
@@ -5010,6 +5030,13 @@ static DECLCALLBACK(int) vmmdevConstruct(PPDMDEVINS pDevIns, int iInstance, PCFG
     if (RT_FAILURE(rc))
         return PDMDEV_SET_ERROR(pDevIns, rc,
                                 N_("Configuration error: Failed querying \"GuestCoreDumpCount\" as a 32-bit unsigned integer"));
+
+    /** @cfgm{/Devices/VMMDev/0/Config/GuestHeartbeat, bool, false}
+     * Whether the guest may turn on heartbeat checking, see
+     * vmmDevReqHandler_HeartbeatConfigure for why it is off by default. */
+    rc = pHlp->pfnCFGMQueryBoolDef(pCfg, "GuestHeartbeat", &pThis->fHeartbeatAllowed, false);
+    if (RT_FAILURE(rc))
+        return PDMDEV_SET_ERROR(pDevIns, rc, N_("Configuration error: Failed querying \"GuestHeartbeat\" as a boolean"));
 
     rc = pHlp->pfnCFGMQueryU64Def(pCfg, "HeartbeatInterval", &pThis->cNsHeartbeatInterval, VMMDEV_HEARTBEAT_DEFAULT_INTERVAL);
     if (RT_FAILURE(rc))

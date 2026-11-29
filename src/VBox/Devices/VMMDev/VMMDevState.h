@@ -290,8 +290,10 @@ typedef struct VMMDEV
     bool volatile       fFlatlined;
     /** Indicates whether heartbeat check is active. */
     bool volatile       fHeartbeatActive;
+    /** Whether the guest may turn on heartbeat checking (CFGM GuestHeartbeat). */
+    bool                fHeartbeatAllowed;
     /** Alignment padding. */
-    bool                afAlignment8[6];
+    bool                afAlignment8[5];
     /** Guest heartbeat interval in nanoseconds.
      * This is the interval the guest is told to produce heartbeats at. */
     uint64_t            cNsHeartbeatInterval;
