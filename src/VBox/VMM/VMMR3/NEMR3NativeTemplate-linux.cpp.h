@@ -1318,6 +1318,8 @@ DECLHIDDEN(void) nemR3NativeReset(PVM pVM)
             int rcLnx = ioctl(pVM->apCpusR3[idCpu]->nem.s.fdVCpu, KVM_SET_MP_STATE, &MpState);
             AssertLogRelMsg(rcLnx == 0, ("NEM: KVM_SET_MP_STATE on vCPU %u failed: errno=%d\n", idCpu, errno));
         }
+
+    nemR3LnxResetKvmPv(pVM);
 #else
     RT_NOREF(pVM);
 #endif

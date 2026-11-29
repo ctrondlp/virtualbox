@@ -37,6 +37,7 @@
 #include <VBox/vmm/pdmapic.h>
 #include <VBox/vmm/pdm.h>
 #include <VBox/vmm/trpm.h>
+#include <VBox/vmm/gim.h>
 #include "NEMInternal.h"
 #include <VBox/vmm/vmcc.h>
 
@@ -56,10 +57,12 @@
 #include <sys/fcntl.h>
 #include <sys/mman.h>
 #include <linux/kvm.h>
+#include <asm/kvm_para.h>
 
 
 /* Forward declarations of things called by the template. */
 static int nemR3LnxInitSetupVm(PVM pVM, PRTERRINFO pErrInfo);
+static void nemR3LnxResetKvmPv(PVM pVM);
 
 
 /* Instantiate the common bits we share with the ARMv8 KVM backend. */
@@ -219,6 +222,107 @@ static int nemR3LnxMsrQueryOne(PVMCPU pVCpu, uint32_t idMsr, uint64_t *pu64)
 
 
 /**
+ * Worker for setting one MSR in KVM.
+ *
+ * @returns VBox status code.
+ * @param   pVCpu       The cross context CPU structure.
+ * @param   idMsr       The MSR to set.
+ * @param   u64         The value.
+ */
+static int nemR3LnxMsrSetOne(PVMCPU pVCpu, uint32_t idMsr, uint64_t u64)
+{
+    union
+    {
+        struct kvm_msrs Core;
+        uint64_t padding[2 + sizeof(struct kvm_msr_entry)];
+    } uBuf;
+
+    uBuf.Core.entries[0].index    = idMsr;
+    uBuf.Core.entries[0].reserved = 0;
+    uBuf.Core.entries[0].data     = u64;
+
+    uBuf.Core.pad   = 0;
+    uBuf.Core.nmsrs = 1;
+    int rc = ioctl(pVCpu->nem.s.fdVCpu, KVM_SET_MSRS, &uBuf);
+    AssertLogRelMsgReturn(rc == 1, ("NEM: KVM_SET_MSRS(%#x, %#RX64) on vCPU #%u -> %d errno=%d\n",
+                                    idMsr, u64, pVCpu->idCpu, rc, errno), VERR_NEM_IPE_3);
+    return VINF_SUCCESS;
+}
+
+
+/**
+ * Offers the guest the paravirtualized features of the KVM interface that KVM
+ * implements in the kernel, when the guest gets the KVM interface (GIM KVM
+ * provider) and the KVM in-kernel APIC is used.
+ *
+ * These are the IPI hypercall (one exit for an IPI to many CPUs), the sched
+ * yield hypercall, and steal time with the remote TLB flush that needs it (the
+ * guest skips the flush IPI to a preempted vCPU and KVM flushes before running
+ * it again).  KVM handles the hypercalls itself, the steal time MSR is let
+ * through the MSR filter.  QEMU offers the same.
+ *
+ * @param   pVM     The cross context VM structure.
+ */
+static int nemR3LnxAddKvmPvFeatures(PVM pVM)
+{
+    /** @cfgm{/NEM/KvmPvFeatures, bool, true}
+     * Whether to offer the guest the PV IPIs, PV sched yield, steal time and PV TLB
+     * flush of KVM, when it has the KVM paravirtualization interface and the KVM
+     * APIC is used. */
+    bool fEnabled = true;
+    int rc = CFGMR3QueryBoolDef(CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM/"), "KvmPvFeatures", &fEnabled, true);
+    AssertLogRelRCReturn(rc, rc);
+    if (   !fEnabled
+        || !pVM->nem.s.fKvmApic
+        || GIMGetProvider(pVM) != GIMPROVIDERID_KVM)
+        return VINF_SUCCESS;
+
+    CPUMCPUIDLEAF Leaf;
+    rc = CPUMR3CpuIdGetLeaf(pVM, &Leaf, UINT32_C(0x40000001), 0);
+    AssertLogRelRCReturn(rc, VINF_SUCCESS);
+
+    /* What KVM supports: KVM_GET_SUPPORTED_CPUID gives its leaves at 0x40000000. */
+    uint32_t       cEntries = 256;
+    size_t   const cbReq    = RT_UOFFSETOF_DYN(struct kvm_cpuid2, entries[cEntries]);
+    struct kvm_cpuid2 *pReq = (struct kvm_cpuid2 *)RTMemTmpAllocZ(cbReq);
+    AssertReturn(pReq, VERR_NO_TMP_MEMORY);
+    pReq->nent = cEntries;
+    uint32_t fKvmFeatures = 0;
+    if (ioctl(pVM->nem.s.fdKvm, KVM_GET_SUPPORTED_CPUID, pReq) == 0)
+    {
+        for (uint32_t i = 0; i < pReq->nent; i++)
+            if (pReq->entries[i].function == UINT32_C(0x40000001))
+                fKvmFeatures = pReq->entries[i].eax;
+    }
+    else
+        LogRel(("NEM: KVM_GET_SUPPORTED_CPUID failed: errno=%d\n", errno));
+    RTMemTmpFree(pReq);
+
+    uint32_t fAdd = 0;
+    if (fKvmFeatures & RT_BIT_32(KVM_FEATURE_PV_SEND_IPI))
+        fAdd |= RT_BIT_32(KVM_FEATURE_PV_SEND_IPI);
+    if (fKvmFeatures & RT_BIT_32(KVM_FEATURE_PV_SCHED_YIELD))
+        fAdd |= RT_BIT_32(KVM_FEATURE_PV_SCHED_YIELD);
+    if (fKvmFeatures & RT_BIT_32(KVM_FEATURE_STEAL_TIME))
+    {
+        fAdd |= RT_BIT_32(KVM_FEATURE_STEAL_TIME);
+        if (fKvmFeatures & RT_BIT_32(KVM_FEATURE_PV_TLB_FLUSH))
+            fAdd |= RT_BIT_32(KVM_FEATURE_PV_TLB_FLUSH);
+        pVM->nem.s.fKvmStealTime = true;
+    }
+
+    if (fAdd)
+    {
+        Leaf.uEax |= fAdd;
+        rc = CPUMR3CpuIdInsert(pVM, &Leaf);
+        AssertLogRelRCReturn(rc, rc);
+    }
+    LogRel(("NEM: KVM paravirtualization features added: %#x (KVM supports %#x)\n", fAdd, fKvmFeatures));
+    return VINF_SUCCESS;
+}
+
+
+/**
  * Update the CPUID leaves for a VCPU.
  *
  * The KVM_SET_CPUID2 call replaces any previous leaves, so we have to redo
@@ -263,8 +367,24 @@ static int nemR3LnxUpdateCpuIdsLeaves(PVM pVM, PVMCPU pVCpu)
 }
 
 
+/**
+ * Disables the KVM managed paravirtualization areas of all vCPUs on VM reset,
+ * so KVM stops writing to guest memory the new boot hasn't set up.
+ *
+ * @param   pVM     The cross context VM structure.
+ */
+static void nemR3LnxResetKvmPv(PVM pVM)
+{
+    if (pVM->nem.s.fKvmStealTime)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+            nemR3LnxMsrSetOne(pVM->apCpusR3[idCpu], MSR_KVM_STEAL_TIME, 0);
+}
+
+
+/** The nem-lnx saved state version with the steal time MSRs. */
+#define NEM_LNX_SAVED_STATE_VERSION                 3
 /** The nem-lnx saved state version with the TSC deadlines. */
-#define NEM_LNX_SAVED_STATE_VERSION                 2
+#define NEM_LNX_SAVED_STATE_VERSION_TSC_DEADLINE    2
 /** The nem-lnx saved state version without any data. */
 #define NEM_LNX_SAVED_STATE_VERSION_NO_DATA         1
 
@@ -287,6 +407,18 @@ static DECLCALLBACK(int) nemR3LnxSaveExec(PVM pVM, PSSMHANDLE pSSM)
         }
         SSMR3PutU64(pSSM, uTscDeadline);
     }
+
+    SSMR3PutBool(pSSM, pVM->nem.s.fKvmStealTime);
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        uint64_t uStealTimeMsr = 0;
+        if (pVM->nem.s.fKvmStealTime)
+        {
+            int rc = nemR3LnxMsrQueryOne(pVM->apCpusR3[idCpu], MSR_KVM_STEAL_TIME, &uStealTimeMsr);
+            AssertRCReturn(rc, rc);
+        }
+        SSMR3PutU64(pSSM, uStealTimeMsr);
+    }
     return SSMR3PutU32(pSSM, UINT32_MAX); /* terminator */
 }
 
@@ -298,10 +430,14 @@ static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVe
 {
     Assert(uPass == SSM_PASS_FINAL); RT_NOREF(uPass);
     for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
         pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded = 0;
+        pVM->apCpusR3[idCpu]->nem.s.uStealTimeMsrLoaded = 0;
+    }
     if (uVersion == NEM_LNX_SAVED_STATE_VERSION_NO_DATA)
         return VINF_SUCCESS;
-    if (uVersion != NEM_LNX_SAVED_STATE_VERSION)
+    if (   uVersion != NEM_LNX_SAVED_STATE_VERSION
+        && uVersion != NEM_LNX_SAVED_STATE_VERSION_TSC_DEADLINE)
         return VERR_SSM_UNSUPPORTED_DATA_UNIT_VERSION;
 
     bool fTscDeadline = false;
@@ -315,6 +451,24 @@ static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVe
             pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded = uTscDeadline;
         else if (uTscDeadline)
             LogRel(("NEM: Dropping TSC deadline %#RX64 of vCPU #%u, no TSC deadline timer here\n", uTscDeadline, idCpu));
+    }
+
+    if (uVersion >= NEM_LNX_SAVED_STATE_VERSION)
+    {
+        bool fStealTime = false;
+        SSMR3GetBool(pSSM, &fStealTime);
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            uint64_t uStealTimeMsr = 0;
+            int rc = SSMR3GetU64(pSSM, &uStealTimeMsr);
+            AssertRCReturn(rc, rc);
+            /* The guest may have left remote TLB flushes to the host in the
+               steal time area, so it can't do without it. */
+            if (uStealTimeMsr && !pVM->nem.s.fKvmStealTime)
+                return SSMR3SetLoadError(pSSM, VERR_SSM_LOAD_CPUID_MISMATCH, RT_SRC_POS,
+                                         "The saved state uses the KVM steal time of vCPU #%u, which is not offered here", idCpu);
+            pVM->apCpusR3[idCpu]->nem.s.uStealTimeMsrLoaded = uStealTimeMsr;
+        }
     }
 
     uint32_t u32;
@@ -361,6 +515,17 @@ static DECLCALLBACK(int) nemR3LnxLoadDone(PVM pVM, PSSMHANDLE pSSM)
         }
     }
 
+    /* Hand the steal time areas back to KVM (also zero when not in use, disabling it). */
+    if (pVM->nem.s.fKvmStealTime)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            PVMCPU pVCpu = pVM->apCpusR3[idCpu];
+            int rc = nemR3LnxMsrSetOne(pVCpu, MSR_KVM_STEAL_TIME, pVCpu->nem.s.uStealTimeMsrLoaded);
+            pVCpu->nem.s.uStealTimeMsrLoaded = 0;
+            if (RT_FAILURE(rc))
+                return SSMR3SetLoadError(pSSM, rc, RT_SRC_POS, "Setting the KVM steal time MSR of vCPU #%u failed", idCpu);
+        }
+
     return VINF_SUCCESS;
 }
 
@@ -372,6 +537,12 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
      * critical section issues in ring-0).
      */
     VMMR3EmtRendezvous(pVM, VMMEMTRENDEZVOUS_FLAGS_TYPE_ALL_AT_ONCE, nemR3LnxFixThreadPoke, NULL);
+
+    /*
+     * Add the KVM paravirtualization features KVM implements itself.
+     */
+    int rcPv = nemR3LnxAddKvmPvFeatures(pVM);
+    AssertRCReturn(rcPv, rcPv);
 
     /*
      * Configure CPUIDs after ring-3 init has been done.
@@ -535,6 +706,13 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
         MSR_RANGE_ADD(MSR_K8_VM_HSAVE_PA);
         /** @todo add more? */
     }
+    MSR_RANGE_END(64);
+
+    /* KVM paravirtualization range: 4b56_4d00 to 4b56_4d40.  The clock and PV EOI
+       MSRs stay with GIM in ring-3, KVM does the steal time. */
+    MSR_RANGE_BEGIN(0x4b564d00, 0x4b564d40, KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE);
+    if (pVM->nem.s.fKvmStealTime)
+        MSR_RANGE_ADD(MSR_KVM_STEAL_TIME);
     MSR_RANGE_END(64);
 
     /** @todo Specify other ranges too? Like hyper-V and KVM to make sure we get
