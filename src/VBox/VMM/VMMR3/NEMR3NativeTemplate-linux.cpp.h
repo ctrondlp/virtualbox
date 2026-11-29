@@ -1216,6 +1216,27 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
         }
     }
     CPUMCpuIdApplyX86HostArchCapabilities(pVM, fHasArchCap, fHostArchVal);
+
+    /*
+     * The TSC deadline timer.  The KVM in-kernel APIC implements it (our own
+     * APIC doesn't), so offer it to the guest when KVM has it.  Arming a
+     * deadline is then a single MSR write handled in the kernel, rather than
+     * the initial count write plus divide configuration of the one-shot mode.
+     */
+    /** @cfgm{/NEM/TscDeadline, bool, true}
+     * Whether to offer the TSC deadline timer of the KVM in-kernel APIC to the
+     * guest.  Only applies when the KVM APIC is used. */
+    bool fTscDeadline = true;
+    rc = CFGMR3QueryBoolDef(CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM/"), "TscDeadline", &fTscDeadline, true);
+    AssertLogRelRCReturn(rc, rc);
+    if (   fTscDeadline
+        && pVM->nem.s.fKvmApic
+        && ioctl(pVM->nem.s.fdKvm, KVM_CHECK_EXTENSION, KVM_CAP_TSC_DEADLINE_TIMER) > 0)
+    {
+        CPUMR3SetGuestCpuIdFeature(pVM, CPUMCPUIDFEATURE_TSC_DEADLINE);
+        pVM->nem.s.fTscDeadline = CPUMR3GetGuestCpuIdFeature(pVM, CPUMCPUIDFEATURE_TSC_DEADLINE);
+    }
+    LogRel(("NEM: TSC deadline timer: %s\n", pVM->nem.s.fTscDeadline ? "offered" : "not offered"));
 #endif
 
     return VINF_SUCCESS;
