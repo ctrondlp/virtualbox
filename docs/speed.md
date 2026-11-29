@@ -368,6 +368,36 @@ flushes to the host there, and is turned off on VM reset.
 The gain is for hosts where the virtual CPUs compete with other work for host CPUs; on an idle host the numbers are the
 same. The guest also sees its steal time in `top` and `/proc/stat` now.
 
+## 18. Linux hosts (KVM): Windows guests get the Hyper-V interface again
+
+*Branch:* `nem-linux-kvm-hyperv`
+
+On KVM, VMs set up for the Hyper-V paravirtualization interface (the default for Windows) were switched to the Minimal
+interface, because VirtualBox's own Hyper-V emulation is not wired up for KVM. Windows then read its performance counter from
+an emulated device (about 7 µs per `QueryPerformanceCounter` call) and did everything with the APIC timer and IPIs.
+
+KVM implements the Hyper-V interface in the kernel when its APIC is used, and QEMU uses it. The guest now gets that:
+the reference TSC page and counter, the synthetic interrupt controller and timers (also in direct mode), the TLB flush
+and IPI hypercalls, and relaxed timing. Left out are the parts KVM leaves to user space (VMBus messages, crash, reset
+and debug registers) and the nested-virtualization features. AutoEOI is marked as deprecated so that KVM keeps the hardware
+APIC virtualization on (`VBoxInternal/NEM/KvmHyperV` = 0 turns it all off). The reference clock follows the guest TSC,
+so it stops while the VM is paused or saved, and the Hyper-V registers are kept in saved states and cleared on VM
+reset.
+
+| Windows 10 guest, 4 virtual CPUs pinned, 2 boots each | Minimal | Hyper-V from KVM |
+|---|---|---|
+| Idle VM, host CPU used | 44-51 % | **13 %** |
+| Event ping-pong between two CPUs | 29-31k per second | **113-116k per second** |
+| 1 ms high resolution timer, average lateness | 562-565 µs | **122-125 µs** |
+| 100 µs high resolution timer, average lateness | 895 µs | 512-549 µs |
+| `QueryPerformanceCounter` calls | 0.16 M per second | **49 M per second** |
+| Freeing memory with 3 other CPUs of the process busy | 124-127k per second | 133-136k per second |
+
+The first boot after switching it on was busy for a few minutes (Windows adapting to the new interface); the numbers are
+from later boots. Checked: two save/restores (the performance counter only counted the time the guest ran, the clock kept
+the right rate, timers stayed fast), pause/resume. **Known problem, not caused by this:** after a VM reset, this Windows
+10 VM hangs while booting, with the Hyper-V interface on or off; being investigated.
+
 ## Measured guidance (no code change)
 
 For guests on this host, from a Debian 13 guest with 8 virtual CPUs:

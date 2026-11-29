@@ -42,6 +42,7 @@ in this fork.
 | `vmmdev-guest-heartbeat-off` | The guest may no longer turn on heartbeat checking unless configured (GuestHeartbeat): the vboxguest driver in the Linux kernel arms its heartbeat timer in the past, so one guest CPU took 1000 timer interrupts and VMMDev requests a second and never went fully idle | local for now ([speed page](speed.html#15-linux-guests-one-cpu-no-longer-ticks-1000-times-a-second)) |
 | `nem-linux-tsc-deadline` | The guest gets the TSC-deadline mode of the KVM in-kernel APIC timer: one MSR write per timer, handled in the kernel; timer wake-ups about 4 % more frequent and 8 % less late, slightly ahead of QEMU/KVM | local for now ([speed page](speed.html#16-linux-hosts-kvm-the-tsc-deadline-timer)) |
 | `nem-linux-kvm-pv` | The guest gets the PV IPIs, PV sched yield, steal time and PV TLB flush KVM implements in the kernel, as with QEMU: TLB shootdowns 10-20 times faster when the host CPUs are busy with other work | local for now ([speed page](speed.html#17-linux-hosts-kvm-pv-ipis-steal-time-and-pv-tlb-flush)) |
+| `nem-linux-kvm-hyperv` | The Windows guest gets the Hyper-V interface KVM implements in the kernel (it got the Minimal one on KVM): QueryPerformanceCounter 300 times faster, cross-CPU wake-ups 4 times faster, timers 4 times less late, an idle VM uses 13 % instead of 50 % of a host CPU | local for now ([speed page](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again)) |
 
 ## Correctness fixes
 
