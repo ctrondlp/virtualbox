@@ -47,6 +47,7 @@ in this fork.
 | `hda-dpbase-upper-half` | Linux guests on the HD Audio controller were silent when their DMA position buffer was above 4 GB of guest memory: writing the lower address register dropped the upper half | Planned for upstream ([details](virtio-gpu.html#opengl-for-steamos-game-mode-and-desktop)) |
 | `ioapic-restore-apic-routes` | Linux hosts (KVM): a guest froze after its saved state was restored, because KVM no longer reported the end of level triggered interrupts (disk, network, ACPI) to the I/O APIC | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
 | `nem-linux-reset-mp-state` | Linux hosts (KVM): resetting a VM whose CPUs were busy crashed it or left it without a running CPU, because KVM kept the run state of the CPUs across the reset | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
+| `nem-linux-timer-wakeup` | Linux hosts (KVM): Windows guests ran with their clock at a fraction of real time, Setup stalled and resets crawled, because the timer EMT was not woken from KVM when a timer came due and could lose the wake-up altogether | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 
 ## Storage and boot
 

@@ -192,7 +192,8 @@ Tested on a Fedora 45 host (Intel UHD 630, and a Quadro P620 on the open source 
 * **Saving and resetting a VM on a Linux host did not work before, with any graphics card.** A restored guest froze (its
   disk, network and keyboard stopped responding) and a reset while the guest was busy ended in a guru meditation or a VM
   that never started again. Both are bugs in VirtualBox's KVM back end, also in unmodified upstream, and are fixed in
-  `ioapic-restore-apic-routes` and `nem-linux-reset-mp-state` (planned for upstream).
+  `ioapic-restore-apic-routes` and `nem-linux-reset-mp-state` (planned for upstream). Windows guests also needed
+  `nem-linux-timer-wakeup` to keep their clock ([build page](building.html#building-on-a-linux-host)).
 * Allocations that need more than about 60–80 % of the host visible window fail in the guest with
   `VK_ERROR_OUT_OF_DEVICE_MEMORY`; a larger window (`VBoxManage modifyvm --host-visible-size`) moves the limit.
 * Not tested on Linux hosts yet: llama.cpp and the other benchmarks above, NVIDIA's own driver, AMD cards, and OpenGL
