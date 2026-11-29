@@ -47,7 +47,11 @@
 #include <iprt/x86.h>
 
 #include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <sys/ioctl.h>
 #include <sys/fcntl.h>
 #include <sys/mman.h>
@@ -59,6 +63,11 @@ static int nemR3LnxInitSetupVm(PVM pVM, PRTERRINFO pErrInfo);
 
 
 /* Instantiate the common bits we share with the ARMv8 KVM backend. */
+/* Older glibc versions lack the name for the thread id of SIGEV_THREAD_ID. */
+#ifndef sigev_notify_thread_id
+# define sigev_notify_thread_id _sigev_un._tid
+#endif
+
 #include "../NEMR3NativeTemplate-linux.cpp.h"
 
 
@@ -2323,6 +2332,66 @@ static int nemR3LnxGstDbgClear(PVMCPU pVCpu)
 }
 
 
+/** The furthest ahead the timer kick is armed; further deadlines get a kick at
+ * this distance as a backstop, see nemR3LnxTimerKickArm. */
+#define NEM_LNX_TIMER_KICK_MAX_NS       (RT_NS_1MS * 250)
+/** The deadline TM gives EMTs other than the timer EMT (tmTimerPollReturnOtherCpu). */
+#define NEM_LNX_TIMER_KICK_OTHER_EMT_NS (RT_NS_1MS * 500)
+/** A pending kick firing at most this long after a new deadline isn't re-armed. */
+#define NEM_LNX_TIMER_KICK_SLACK_NS     (RT_NS_1US * 25)
+
+/**
+ * Arms the timer kick of the calling EMT for its next timer deadline.
+ *
+ * Only the timer EMT runs the TM timers, and while it is in KVM_RUN with a
+ * halted guest nothing gets it out when a timer is due unless the TM timer
+ * (/TM/TimerMillies) pokes it, which it stops doing once the timer EMT's
+ * VMCPU_FF_TIMER is set.  A guest whose clock interrupt comes from an emulated
+ * device (the RTC with Windows) then gets it far too late, the virtual sync
+ * clock falls behind and the guest's own clock crawls.  So a per-EMT POSIX
+ * timer sends the poke signal when the deadline comes; as the signal is only
+ * unblocked in KVM_RUN (nemR3LnxFixThreadPoke) it cannot get lost.  The same
+ * scheme as the Windows backend's timer kick.
+ *
+ * @param   pVCpu       The cross context per CPU structure of the calling EMT.
+ * @param   nsDeadline  The GIP timestamp of the next timer event (TMTimerPollGIP).
+ * @param   cNsDelta    Nanoseconds until then.
+ */
+DECLINLINE(void) nemR3LnxTimerKickArm(PVMCPU pVCpu, uint64_t nsDeadline, uint64_t cNsDelta)
+{
+    if (!pVCpu->nem.s.fTimerKickValid)
+        return;
+    if (cNsDelta < NEM_LNX_TIMER_KICK_OTHER_EMT_NS)
+        pVCpu->nem.s.fTimerKickEmt = true;
+    else if (!pVCpu->nem.s.fTimerKickEmt)
+        return; /* Not the timer EMT: TM gives it a fixed far away deadline. */
+    if (cNsDelta > NEM_LNX_TIMER_KICK_MAX_NS)
+    {
+        nsDeadline -= cNsDelta - NEM_LNX_TIMER_KICK_MAX_NS;
+        cNsDelta    = NEM_LNX_TIMER_KICK_MAX_NS;
+    }
+
+    /* Already armed to fire no later than this (and not fired yet)?  An earlier
+       kick just means one more exit, after which it is armed again. */
+    uint64_t const nsArmed = pVCpu->nem.s.nsTimerKickArmed;
+    uint64_t const nsNow   = nsDeadline - cNsDelta;
+    if (   nsArmed > nsNow
+        && nsArmed <= nsDeadline + NEM_LNX_TIMER_KICK_SLACK_NS)
+        return;
+
+    uint64_t const   cNs = RT_MAX(cNsDelta, 1);
+    struct itimerspec Its;
+    RT_ZERO(Its);
+    Its.it_value.tv_sec  = (time_t)(cNs / RT_NS_1SEC);
+    Its.it_value.tv_nsec = (long)(cNs % RT_NS_1SEC);
+    if (timer_settime((timer_t)pVCpu->nem.s.hTimerKick, 0 /*fFlags*/, &Its, NULL) == 0)
+    {
+        pVCpu->nem.s.nsTimerKickArmed = nsDeadline;
+        STAM_REL_COUNTER_INC(&pVCpu->nem.s.StatTimerKickArm);
+    }
+}
+
+
 VMMR3_INT_DECL(VBOXSTRICTRC) NEMR3RunGC(PVM pVM, PVMCPU pVCpu)
 {
     Assert(VM_IS_NEM_ENABLED(pVM));
@@ -2436,8 +2505,8 @@ VMMR3_INT_DECL(VBOXSTRICTRC) NEMR3RunGC(PVM pVM, PVMCPU pVCpu)
          */
         /** @todo See if we cannot optimize this TMTimerPollGIP by only redoing
          *        the whole polling job when timers have changed... */
-        uint64_t       offDeltaIgnored;
-        uint64_t const nsNextTimerEvt = TMTimerPollGIP(pVM, pVCpu, &offDeltaIgnored); NOREF(nsNextTimerEvt);
+        uint64_t       offDeltaTimer;
+        uint64_t const nsNextTimerEvt = TMTimerPollGIP(pVM, pVCpu, &offDeltaTimer);
         if (   !VM_FF_IS_ANY_SET(pVM, VM_FF_EMT_RENDEZVOUS | VM_FF_TM_VIRTUAL_SYNC)
             && !VMCPU_FF_IS_ANY_SET(pVCpu, VMCPU_FF_HM_TO_R3_MASK))
         {
@@ -2451,9 +2520,29 @@ VMMR3_INT_DECL(VBOXSTRICTRC) NEMR3RunGC(PVM pVM, PVMCPU pVCpu)
                 if (pVM->nem.s.fKvmApic)
                     PDMApicExportState(pVCpu);
 
+                /* Make sure we get out of KVM_RUN when the next timer is due. */
+                nemR3LnxTimerKickArm(pVCpu, nsNextTimerEvt, offDeltaTimer);
+
                 TMNotifyStartOfExecution(pVM, pVCpu);
 
                 int rcLnx = ioctl(pVCpu->nem.s.fdVCpu, KVM_RUN, 0UL);
+
+                /* A poke ended KVM_RUN: take it off, it stays pending otherwise as it is
+                   blocked in ring-3 (see nemR3LnxFixThreadPoke), ending every KVM_RUN at once. */
+                if (rcLnx == -1 && errno == EINTR)
+                {
+                    int const iSigPoke = ASMAtomicReadS32(&pVM->nem.s.iSigPokeInKvmRunOnly);
+                    if (iSigPoke > 0)
+                    {
+                        sigset_t SetPoke;
+                        sigemptyset(&SetPoke);
+                        sigaddset(&SetPoke, iSigPoke);
+                        struct timespec const TsZero = { 0, 0 };
+                        while (sigtimedwait(&SetPoke, NULL, &TsZero) == iSigPoke)
+                        { /* drain */ }
+                        errno = EINTR;
+                    }
+                }
 
                 VMCPU_CMPXCHG_STATE(pVCpu, VMCPUSTATE_STARTED_EXEC_NEM, VMCPUSTATE_STARTED_EXEC_NEM_WAIT);
                 TMNotifyEndOfExecution(pVM, pVCpu, ASMReadTSC());

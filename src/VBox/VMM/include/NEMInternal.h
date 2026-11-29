@@ -250,6 +250,10 @@ typedef struct NEM
     /** Host memory ranges mapped into MMIO2 host windows, one memory slot each
      * (NEMLNXHOSTRANGE list).  Protected by the PGM lock. */
     R3PTRTYPE(struct NEMLNXHOSTRANGE *) pHostRanges;
+    /** The thread poke signal when it is blocked in ring-3 and only unblocked
+     * inside KVM_RUN (KVM_SET_SIGNAL_MASK), 0 if not.  The EMTs drain it after
+     * KVM_RUN returns EINTR, see nemR3LnxFixThreadPoke. */
+    int32_t volatile            iSigPokeInKvmRunOnly;
 
 #elif defined(RT_OS_WINDOWS)
     /** Set if we've created the EMTs. */
@@ -513,6 +517,16 @@ typedef struct NEMCPU
     uint64_t                    uKvmApicBase;
     /** The number of variable MTRRs KVM supports, returned from MSR_IA32_MTRR_CAP. */
     uint8_t                     cVarMtrrs;
+    /** Set once TM gave this EMT a timer deadline closer than the one it gives
+     * the other EMTs, i.e. this is the timer EMT. */
+    bool                        fTimerKickEmt;
+    /** Set if hTimerKick is valid. */
+    bool                        fTimerKickValid;
+    /** The POSIX timer (timer_t) that pokes this EMT out of KVM_RUN when its next
+     * timer is due, see nemR3LnxTimerKickArm. */
+    R3PTRTYPE(void *)           hTimerKick;
+    /** The GIP timestamp the kick is armed for, 0 if none is pending. */
+    uint64_t                    nsTimerKickArmed;
 # endif
 
     /** @name Statistics
@@ -558,6 +572,7 @@ typedef struct NEMCPU
     STAMCOUNTER                 StatImportOnDemand;
     STAMCOUNTER                 StatImportOnReturn;
     STAMCOUNTER                 StatImportOnReturnSkipped;
+    STAMCOUNTER                 StatTimerKickArm;
     STAMCOUNTER                 StatImportPendingInterrupt;
     STAMCOUNTER                 StatExportPendingInterrupt;
     STAMCOUNTER                 StatQueryCpuTick;
