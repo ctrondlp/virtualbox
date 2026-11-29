@@ -59,6 +59,7 @@
 /* Forward declarations of things called by the template. */
 static int nemR3LnxInitSetupVm(PVM pVM, PRTERRINFO pErrInfo);
 static void nemR3LnxResetKvmPv(PVM pVM);
+static bool nemR3LnxWantKvmHyperV(PVM pVM);
 
 
 /* Instantiate the common bits we share with the ARMv8 KVM backend. */
@@ -358,22 +359,365 @@ static int nemR3LnxUpdateCpuIdsLeaves(PVM pVM, PVMCPU pVCpu)
 }
 
 
+/** @name Hyper-V MSRs that KVM implements (Hyper-V TLFS).
+ * @{ */
+#define NEM_LNX_HV_MSR_GUEST_OS_ID              UINT32_C(0x40000000)
+#define NEM_LNX_HV_MSR_HYPERCALL                UINT32_C(0x40000001)
+#define NEM_LNX_HV_MSR_VP_INDEX                 UINT32_C(0x40000002)
+#define NEM_LNX_HV_MSR_VP_RUNTIME               UINT32_C(0x40000010)
+#define NEM_LNX_HV_MSR_TIME_REF_COUNT           UINT32_C(0x40000020)
+#define NEM_LNX_HV_MSR_REFERENCE_TSC            UINT32_C(0x40000021)
+#define NEM_LNX_HV_MSR_TSC_FREQUENCY            UINT32_C(0x40000022)
+#define NEM_LNX_HV_MSR_APIC_FREQUENCY           UINT32_C(0x40000023)
+#define NEM_LNX_HV_MSR_EOI                      UINT32_C(0x40000070)
+#define NEM_LNX_HV_MSR_ICR                      UINT32_C(0x40000071)
+#define NEM_LNX_HV_MSR_TPR                      UINT32_C(0x40000072)
+#define NEM_LNX_HV_MSR_VP_ASSIST_PAGE           UINT32_C(0x40000073)
+#define NEM_LNX_HV_MSR_SCONTROL                 UINT32_C(0x40000080)
+#define NEM_LNX_HV_MSR_SVERSION                 UINT32_C(0x40000081)
+#define NEM_LNX_HV_MSR_SIEFP                    UINT32_C(0x40000082)
+#define NEM_LNX_HV_MSR_SIMP                     UINT32_C(0x40000083)
+#define NEM_LNX_HV_MSR_EOM                      UINT32_C(0x40000084)
+#define NEM_LNX_HV_MSR_SINT0                    UINT32_C(0x40000090)
+#define NEM_LNX_HV_MSR_STIMER0_CONFIG           UINT32_C(0x400000b0)
+#define NEM_LNX_HV_MSR_TSC_INVARIANT_CONTROL    UINT32_C(0x40000118)
+/** The masked bit of the SINTx MSRs. */
+#define NEM_LNX_HV_SINT_MASKED                  RT_BIT_64(16)
+/** The enable bit of the STIMERx_CONFIG MSRs. */
+#define NEM_LNX_HV_STIMER_ENABLE                RT_BIT_64(0)
+/** @} */
+
+/** Max number of Hyper-V MSRs saved per vCPU. */
+#define NEM_LNX_HV_MAX_MSRS                     48
+
+/** Hyper-V MSRs of one vCPU from a saved state. */
+typedef struct NEMLNXHVMSRS
+{
+    uint32_t    cMsrs;
+    uint32_t    aidMsrs[NEM_LNX_HV_MAX_MSRS];
+    uint64_t    auValues[NEM_LNX_HV_MAX_MSRS];
+} NEMLNXHVMSRS;
+
+
+/**
+ * Gets or sets several MSRs of a vCPU in KVM.
+ *
+ * @returns VBox status code.
+ * @param   pVCpu       The cross context CPU structure.
+ * @param   fSet        Whether to set (true) or get (false).
+ * @param   cMsrs       Number of MSRs, max NEM_LNX_HV_MAX_MSRS.
+ * @param   paidMsrs    The MSR numbers.
+ * @param   pauValues   The values to set, or where to return them.
+ */
+static int nemR3LnxMsrsGetSet(PVMCPU pVCpu, bool fSet, uint32_t cMsrs, uint32_t const *paidMsrs, uint64_t *pauValues)
+{
+    AssertReturn(cMsrs <= NEM_LNX_HV_MAX_MSRS, VERR_INTERNAL_ERROR_3);
+    if (!cMsrs)
+        return VINF_SUCCESS;
+    union
+    {
+        struct kvm_msrs Core;
+        uint8_t         ab[sizeof(struct kvm_msrs) + NEM_LNX_HV_MAX_MSRS * sizeof(struct kvm_msr_entry)];
+    } uBuf;
+    RT_ZERO(uBuf);
+    uBuf.Core.nmsrs = cMsrs;
+    for (uint32_t i = 0; i < cMsrs; i++)
+    {
+        uBuf.Core.entries[i].index = paidMsrs[i];
+        uBuf.Core.entries[i].data  = fSet ? pauValues[i] : 0;
+    }
+    int rc = ioctl(pVCpu->nem.s.fdVCpu, fSet ? KVM_SET_MSRS : KVM_GET_MSRS, &uBuf);
+    AssertLogRelMsgReturn(rc == (int)cMsrs, ("NEM: %s of %u MSRs on vCPU #%u -> %d (MSR %#x) errno=%d\n",
+                                             fSet ? "KVM_SET_MSRS" : "KVM_GET_MSRS", cMsrs, pVCpu->idCpu, rc,
+                                             rc >= 0 && (uint32_t)rc < cMsrs ? paidMsrs[rc] : 0, errno),
+                          VERR_NEM_IPE_3);
+    if (!fSet)
+        for (uint32_t i = 0; i < cMsrs; i++)
+            pauValues[i] = uBuf.Core.entries[i].data;
+    return VINF_SUCCESS;
+}
+
+
+/**
+ * Gets the list of Hyper-V MSRs with guest state that KVM keeps for a vCPU, in
+ * the order they must be restored in (vCPU 0 also has the partition wide ones).
+ *
+ * @returns Number of MSRs.
+ * @param   pVM         The cross context VM structure.
+ * @param   idCpu       The vCPU.
+ * @param   paidMsrs    Where to return the MSRs, NEM_LNX_HV_MAX_MSRS entries.
+ */
+static uint32_t nemR3LnxHvStateMsrs(PVM pVM, VMCPUID idCpu, uint32_t *paidMsrs)
+{
+    uint32_t c = 0;
+    if (idCpu == 0)
+    {
+        paidMsrs[c++] = NEM_LNX_HV_MSR_GUEST_OS_ID;     /* before the hypercall page */
+        paidMsrs[c++] = NEM_LNX_HV_MSR_HYPERCALL;
+        paidMsrs[c++] = NEM_LNX_HV_MSR_REFERENCE_TSC;
+        if (pVM->nem.s.fKvmHvTscInvariant)
+            paidMsrs[c++] = NEM_LNX_HV_MSR_TSC_INVARIANT_CONTROL;
+    }
+    paidMsrs[c++] = NEM_LNX_HV_MSR_VP_INDEX;
+    paidMsrs[c++] = NEM_LNX_HV_MSR_VP_RUNTIME;
+    paidMsrs[c++] = NEM_LNX_HV_MSR_VP_ASSIST_PAGE;
+    paidMsrs[c++] = NEM_LNX_HV_MSR_SCONTROL;
+    paidMsrs[c++] = NEM_LNX_HV_MSR_SIEFP;
+    paidMsrs[c++] = NEM_LNX_HV_MSR_SIMP;
+    for (uint32_t i = 0; i < 16; i++)
+        paidMsrs[c++] = NEM_LNX_HV_MSR_SINT0 + i;
+    for (uint32_t i = 0; i < 8; i++)                    /* config before count, like QEMU */
+        paidMsrs[c++] = NEM_LNX_HV_MSR_STIMER0_CONFIG + i;
+    Assert(c <= NEM_LNX_HV_MAX_MSRS);
+    return c;
+}
+
+
+/**
+ * Checks whether KVM should provide the Hyper-V interface for a guest that is
+ * configured for the GIM Hyper-V provider.
+ *
+ * KVM implements the synthetic timers, SynIC, reference TSC page, TLB flush and
+ * IPI hypercalls in the kernel when its APIC is used, the way QEMU uses them.
+ *
+ * @returns true if so.
+ * @param   pVM     The cross context VM structure.
+ */
+static bool nemR3LnxWantKvmHyperV(PVM pVM)
+{
+    /** @cfgm{/NEM/KvmHyperV, bool, true}
+     * Whether KVM provides the Hyper-V interface to guests configured for the
+     * Hyper-V paravirtualization provider (Windows), when the KVM APIC is used.
+     * Without it they get the Minimal provider. */
+    bool fEnabled = true;
+    int rc = CFGMR3QueryBoolDef(CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM/"), "KvmHyperV", &fEnabled, true);
+    AssertLogRelRCReturn(rc, false);
+    if (!fEnabled || !pVM->nem.s.fKvmApic)
+        return false;
+
+    static const struct { int iCap; const char *pszName; } s_aCaps[] =
+    {
+        { KVM_CAP_HYPERV,           "KVM_CAP_HYPERV" },
+        { KVM_CAP_HYPERV_TIME,      "KVM_CAP_HYPERV_TIME" },
+        { KVM_CAP_HYPERV_VP_INDEX,  "KVM_CAP_HYPERV_VP_INDEX" },
+        { KVM_CAP_HYPERV_SYNIC2,    "KVM_CAP_HYPERV_SYNIC2" },
+        { KVM_CAP_HYPERV_TLBFLUSH,  "KVM_CAP_HYPERV_TLBFLUSH" },
+        { KVM_CAP_HYPERV_SEND_IPI,  "KVM_CAP_HYPERV_SEND_IPI" },
+        { KVM_CAP_SYS_HYPERV_CPUID, "KVM_CAP_SYS_HYPERV_CPUID" },
+    };
+    for (unsigned i = 0; i < RT_ELEMENTS(s_aCaps); i++)
+        if (ioctl(pVM->nem.s.fdKvm, KVM_CHECK_EXTENSION, s_aCaps[i].iCap) <= 0)
+        {
+            LogRel(("NEM: KVM lacks %s, no Hyper-V interface\n", s_aCaps[i].pszName));
+            return false;
+        }
+    return true;
+}
+
+
+/**
+ * Sets up the Hyper-V interface of KVM: the CPUID leaves and SynIC.
+ *
+ * Takes what KVM_GET_SUPPORTED_HV_CPUID offers and keeps what KVM handles
+ * completely in the kernel without help from us: no VMBus messages and events,
+ * no crash, reset, debug or reenlightenment MSRs, no nested features.  The
+ * APIC access MSRs aren't recommended since the x2APIC with APICv is cheaper,
+ * and AutoEOI is deprecated so the SynIC doesn't make KVM turn off APICv.
+ *
+ * @returns VBox status code.
+ * @param   pVM     The cross context VM structure.
+ */
+static int nemR3LnxSetupKvmHyperV(PVM pVM)
+{
+    if (!pVM->nem.s.fKvmHyperV)
+        return VINF_SUCCESS;
+
+    uint32_t const     cEntries = 64;
+    struct kvm_cpuid2 *pReq     = (struct kvm_cpuid2 *)RTMemTmpAllocZ(RT_UOFFSETOF_DYN(struct kvm_cpuid2, entries[cEntries]));
+    AssertReturn(pReq, VERR_NO_TMP_MEMORY);
+    pReq->nent = cEntries;
+    int rcLnx = ioctl(pVM->nem.s.fdKvm, KVM_GET_SUPPORTED_HV_CPUID, pReq);
+    if (rcLnx != 0)
+    {
+        LogRel(("NEM: KVM_GET_SUPPORTED_HV_CPUID failed (errno=%d), no Hyper-V interface\n", errno));
+        RTMemTmpFree(pReq);
+        pVM->nem.s.fKvmHyperV = false;
+        return VINF_SUCCESS;
+    }
+    CPUMCPUIDLEAF aLeaves[6];
+    RT_ZERO(aLeaves);
+    uint32_t fFound = 0;
+    for (uint32_t i = 0; i < pReq->nent; i++)
+    {
+        uint32_t const uLeaf = pReq->entries[i].function;
+        if (uLeaf >= UINT32_C(0x40000000) && uLeaf <= UINT32_C(0x40000005))
+        {
+            CPUMCPUIDLEAF *pLeaf = &aLeaves[uLeaf - UINT32_C(0x40000000)];
+            pLeaf->uLeaf = uLeaf;
+            pLeaf->uEax  = pReq->entries[i].eax;
+            pLeaf->uEbx  = pReq->entries[i].ebx;
+            pLeaf->uEcx  = pReq->entries[i].ecx;
+            pLeaf->uEdx  = pReq->entries[i].edx;
+            fFound |= RT_BIT_32(uLeaf - UINT32_C(0x40000000));
+        }
+    }
+    RTMemTmpFree(pReq);
+    if (fFound != 0x3f)
+    {
+        LogRel(("NEM: KVM_GET_SUPPORTED_HV_CPUID lacks leaves (%#x), no Hyper-V interface\n", fFound));
+        pVM->nem.s.fKvmHyperV = false;
+        return VINF_SUCCESS;
+    }
+
+    /* Vendor leaf: the usual signature, leaves up to 0x40000005. */
+    aLeaves[0].uEax  = UINT32_C(0x40000005);
+    aLeaves[0].uEbx  = 0x7263694d;  /* 'Micr' */
+    aLeaves[0].uEcx  = 0x666f736f;  /* 'osof' */
+    aLeaves[0].uEdx  = 0x76482074;  /* 't Hv' */
+    /* 0x40000001: 'Hv#1' interface, 0x40000002: version, as KVM gives them. */
+    /* 0x40000003: features. */
+    aLeaves[3].uEax &= RT_BIT_32(0)     /* VP runtime MSR */
+                     | RT_BIT_32(1)     /* partition reference counter */
+                     | RT_BIT_32(2)     /* SynIC MSRs */
+                     | RT_BIT_32(3)     /* synthetic timer MSRs */
+                     | RT_BIT_32(4)     /* APIC access MSRs */
+                     | RT_BIT_32(5)     /* hypercall MSRs */
+                     | RT_BIT_32(6)     /* VP index MSR */
+                     | RT_BIT_32(9)     /* reference TSC page */
+                     | RT_BIT_32(11)    /* TSC and APIC frequency MSRs */
+                     | RT_BIT_32(15);   /* TSC invariant control */
+    aLeaves[3].uEbx  = 0;               /* no partition privileges (post messages, signal events, debugging) */
+    aLeaves[3].uEdx &= RT_BIT_32(4)     /* hypercall input via XMM */
+                     | RT_BIT_32(8)     /* frequency MSRs available */
+                     | RT_BIT_32(14)    /* extended GVA ranges for flush virtual address list */
+                     | RT_BIT_32(15)    /* hypercall output via XMM */
+                     | RT_BIT_32(19);   /* direct synthetic timers */
+    pVM->nem.s.fKvmHvTscInvariant = RT_BOOL(aLeaves[3].uEax & RT_BIT_32(15));
+    /* 0x40000004: recommendations. */
+    aLeaves[4].uEax &= RT_BIT_32(1)     /* local TLB flush hypercall */
+                     | RT_BIT_32(2)     /* remote TLB flush hypercall */
+                     | RT_BIT_32(5)     /* relaxed timing */
+                     | RT_BIT_32(8)     /* x2APIC MSRs */
+                     | RT_BIT_32(10)    /* synthetic cluster IPI hypercall */
+                     | RT_BIT_32(11)    /* extended processor masks */
+                     | RT_BIT_32(18);   /* no non-architectural core sharing */
+    aLeaves[4].uEax |= RT_BIT_32(9);    /* AutoEOI deprecated: keeps APICv on */
+    if (!aLeaves[4].uEbx)
+        aLeaves[4].uEbx = UINT32_MAX;   /* never notify about long spin waits */
+
+    for (unsigned i = 0; i < RT_ELEMENTS(aLeaves); i++)
+    {
+        int rc = CPUMR3CpuIdInsert(pVM, &aLeaves[i]);
+        AssertLogRelRCReturn(rc, rc);
+    }
+
+    /* SynIC (needed for the synthetic timers). */
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        struct kvm_enable_cap CapEn;
+        RT_ZERO(CapEn);
+        CapEn.cap = KVM_CAP_HYPERV_SYNIC2;
+        rcLnx = ioctl(pVM->apCpusR3[idCpu]->nem.s.fdVCpu, KVM_ENABLE_CAP, &CapEn);
+        AssertLogRelMsgReturn(rcLnx == 0, ("NEM: Enabling KVM_CAP_HYPERV_SYNIC2 on vCPU #%u failed: errno=%d\n", idCpu, errno),
+                              VERR_NEM_VM_CREATE_FAILED);
+    }
+
+    LogRel(("NEM: Hyper-V interface by KVM: features %#x/%#x/%#x, recommendations %#x, spin retries %#x\n",
+            aLeaves[3].uEax, aLeaves[3].uEbx, aLeaves[3].uEdx, aLeaves[4].uEax, aLeaves[4].uEbx));
+    return VINF_SUCCESS;
+}
+
+
+/**
+ * Re-arms the enabled synthetic timers of all vCPUs, after the reference clock
+ * was set: KVM arms them against the reference time at the time of the write.
+ *
+ * @param   pVM     The cross context VM structure.
+ */
+static void nemR3LnxHvRearmSTimers(PVM pVM)
+{
+    uint32_t aidMsrs[8];
+    for (uint32_t i = 0; i < 8; i++)
+        aidMsrs[i] = NEM_LNX_HV_MSR_STIMER0_CONFIG + i;
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        PVMCPU   pVCpu = pVM->apCpusR3[idCpu];
+        uint64_t auValues[8];
+        if (RT_FAILURE(nemR3LnxMsrsGetSet(pVCpu, false /*fSet*/, 8, aidMsrs, auValues)))
+            continue;
+        for (uint32_t i = 0; i < 8; i += 2)
+            if (auValues[i] & NEM_LNX_HV_STIMER_ENABLE)
+                nemR3LnxMsrsGetSet(pVCpu, true /*fSet*/, 2, &aidMsrs[i], &auValues[i]);
+    }
+}
+
+
 /**
  * Disables the KVM managed paravirtualization areas of all vCPUs on VM reset,
  * so KVM stops writing to guest memory the new boot hasn't set up.
  *
  * @param   pVM     The cross context VM structure.
  */
+static void nemR3LnxHvReset(PVM pVM);
 static void nemR3LnxResetKvmPv(PVM pVM)
 {
     if (pVM->nem.s.fKvmStealTime)
         for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
             nemR3LnxMsrSetOne(pVM->apCpusR3[idCpu], MSR_KVM_STEAL_TIME, 0);
+    nemR3LnxHvReset(pVM);
 }
 
 
+/**
+ * Resets the Hyper-V state KVM keeps: timers off, SynIC off with the SINTs
+ * masked, no assist, reference TSC and hypercall pages.
+ *
+ * @param   pVM     The cross context VM structure.
+ */
+static void nemR3LnxHvReset(PVM pVM)
+{
+    if (pVM->nem.s.fKvmHyperV)
+    {
+        for (VMCPUID idCpu = pVM->cCpus; idCpu-- > 0;)
+        {
+            uint32_t aidMsrs[NEM_LNX_HV_MAX_MSRS];
+            uint64_t auValues[NEM_LNX_HV_MAX_MSRS];
+            uint32_t cMsrs = 0;
+            for (uint32_t i = 0; i < 8; i++)
+            {
+                aidMsrs[cMsrs] = NEM_LNX_HV_MSR_STIMER0_CONFIG + i;
+                auValues[cMsrs++] = 0;
+            }
+            for (uint32_t i = 0; i < 16; i++)
+            {
+                aidMsrs[cMsrs] = NEM_LNX_HV_MSR_SINT0 + i;
+                auValues[cMsrs++] = NEM_LNX_HV_SINT_MASKED;
+            }
+            aidMsrs[cMsrs] = NEM_LNX_HV_MSR_SIMP;           auValues[cMsrs++] = 0;
+            aidMsrs[cMsrs] = NEM_LNX_HV_MSR_SIEFP;          auValues[cMsrs++] = 0;
+            aidMsrs[cMsrs] = NEM_LNX_HV_MSR_SCONTROL;       auValues[cMsrs++] = 0;
+            aidMsrs[cMsrs] = NEM_LNX_HV_MSR_VP_ASSIST_PAGE; auValues[cMsrs++] = 0;
+            if (idCpu == 0)
+            {
+                aidMsrs[cMsrs] = NEM_LNX_HV_MSR_REFERENCE_TSC; auValues[cMsrs++] = 0;
+                aidMsrs[cMsrs] = NEM_LNX_HV_MSR_HYPERCALL;     auValues[cMsrs++] = 0;
+                aidMsrs[cMsrs] = NEM_LNX_HV_MSR_GUEST_OS_ID;   auValues[cMsrs++] = 0;
+                if (pVM->nem.s.fKvmHvTscInvariant)
+                {
+                    aidMsrs[cMsrs] = NEM_LNX_HV_MSR_TSC_INVARIANT_CONTROL;
+                    auValues[cMsrs++] = 0;
+                }
+            }
+            nemR3LnxMsrsGetSet(pVM->apCpusR3[idCpu], true /*fSet*/, cMsrs, aidMsrs, auValues);
+        }
+    }
+}
+
+
+/** The nem-lnx saved state version with the Hyper-V MSRs. */
+#define NEM_LNX_SAVED_STATE_VERSION                 4
 /** The nem-lnx saved state version with the steal time MSRs. */
-#define NEM_LNX_SAVED_STATE_VERSION                 3
+#define NEM_LNX_SAVED_STATE_VERSION_STEAL_TIME      3
 /** The nem-lnx saved state version with the TSC deadlines. */
 #define NEM_LNX_SAVED_STATE_VERSION_TSC_DEADLINE    2
 /** The nem-lnx saved state version without any data. */
@@ -410,6 +754,23 @@ static DECLCALLBACK(int) nemR3LnxSaveExec(PVM pVM, PSSMHANDLE pSSM)
         }
         SSMR3PutU64(pSSM, uStealTimeMsr);
     }
+
+    SSMR3PutBool(pSSM, pVM->nem.s.fKvmHyperV);
+    if (pVM->nem.s.fKvmHyperV)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            uint32_t       aidMsrs[NEM_LNX_HV_MAX_MSRS];
+            uint64_t       auValues[NEM_LNX_HV_MAX_MSRS];
+            uint32_t const cMsrs = nemR3LnxHvStateMsrs(pVM, idCpu, aidMsrs);
+            int rc = nemR3LnxMsrsGetSet(pVM->apCpusR3[idCpu], false /*fSet*/, cMsrs, aidMsrs, auValues);
+            AssertRCReturn(rc, rc);
+            SSMR3PutU32(pSSM, cMsrs);
+            for (uint32_t i = 0; i < cMsrs; i++)
+            {
+                SSMR3PutU32(pSSM, aidMsrs[i]);
+                SSMR3PutU64(pSSM, auValues[i]);
+            }
+        }
     return SSMR3PutU32(pSSM, UINT32_MAX); /* terminator */
 }
 
@@ -428,6 +789,7 @@ static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVe
     if (uVersion == NEM_LNX_SAVED_STATE_VERSION_NO_DATA)
         return VINF_SUCCESS;
     if (   uVersion != NEM_LNX_SAVED_STATE_VERSION
+        && uVersion != NEM_LNX_SAVED_STATE_VERSION_STEAL_TIME
         && uVersion != NEM_LNX_SAVED_STATE_VERSION_TSC_DEADLINE)
         return VERR_SSM_UNSUPPORTED_DATA_UNIT_VERSION;
 
@@ -444,7 +806,7 @@ static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVe
             LogRel(("NEM: Dropping TSC deadline %#RX64 of vCPU #%u, no TSC deadline timer here\n", uTscDeadline, idCpu));
     }
 
-    if (uVersion >= NEM_LNX_SAVED_STATE_VERSION)
+    if (uVersion >= NEM_LNX_SAVED_STATE_VERSION_STEAL_TIME)
     {
         bool fStealTime = false;
         SSMR3GetBool(pSSM, &fStealTime);
@@ -459,6 +821,41 @@ static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVe
                 return SSMR3SetLoadError(pSSM, VERR_SSM_LOAD_CPUID_MISMATCH, RT_SRC_POS,
                                          "The saved state uses the KVM steal time of vCPU #%u, which is not offered here", idCpu);
             pVM->apCpusR3[idCpu]->nem.s.uStealTimeMsrLoaded = uStealTimeMsr;
+        }
+    }
+
+    if (pVM->nem.s.paHvMsrsLoaded)
+    {
+        RTMemFree(pVM->nem.s.paHvMsrsLoaded);
+        pVM->nem.s.paHvMsrsLoaded = NULL;
+    }
+    if (uVersion >= NEM_LNX_SAVED_STATE_VERSION)
+    {
+        bool fHyperV = false;
+        int rc = SSMR3GetBool(pSSM, &fHyperV);
+        AssertRCReturn(rc, rc);
+        if (fHyperV)
+        {
+            /* The guest relies on the synthetic timers and the rest, it can't do without them. */
+            if (!pVM->nem.s.fKvmHyperV)
+                return SSMR3SetLoadError(pSSM, VERR_SSM_LOAD_CPUID_MISMATCH, RT_SRC_POS,
+                                         "The saved state uses the Hyper-V interface of KVM, which is not offered here");
+            NEMLNXHVMSRS *paMsrs = (NEMLNXHVMSRS *)RTMemAllocZ(sizeof(NEMLNXHVMSRS) * pVM->cCpus);
+            AssertReturn(paMsrs, VERR_NO_MEMORY);
+            pVM->nem.s.paHvMsrsLoaded = paMsrs;
+            for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+            {
+                rc = SSMR3GetU32(pSSM, &paMsrs[idCpu].cMsrs);
+                AssertRCReturn(rc, rc);
+                AssertLogRelMsgReturn(paMsrs[idCpu].cMsrs <= NEM_LNX_HV_MAX_MSRS, ("%u\n", paMsrs[idCpu].cMsrs),
+                                      VERR_SSM_DATA_UNIT_FORMAT_CHANGED);
+                for (uint32_t i = 0; i < paMsrs[idCpu].cMsrs; i++)
+                {
+                    SSMR3GetU32(pSSM, &paMsrs[idCpu].aidMsrs[i]);
+                    rc = SSMR3GetU64(pSSM, &paMsrs[idCpu].auValues[i]);
+                    AssertRCReturn(rc, rc);
+                }
+            }
         }
     }
 
@@ -517,6 +914,26 @@ static DECLCALLBACK(int) nemR3LnxLoadDone(PVM pVM, PSSMHANDLE pSSM)
                 return SSMR3SetLoadError(pSSM, rc, RT_SRC_POS, "Setting the KVM steal time MSR of vCPU #%u failed", idCpu);
         }
 
+    /* The Hyper-V state: without any in the saved state the guest hasn't set
+       up the interface yet (or the state predates it), so reset it. */
+    if (pVM->nem.s.fKvmHyperV)
+    {
+        NEMLNXHVMSRS *paMsrs = pVM->nem.s.paHvMsrsLoaded;
+        pVM->nem.s.paHvMsrsLoaded = NULL;
+        if (!paMsrs)
+            nemR3LnxHvReset(pVM);
+        else
+        {
+            int rc = VINF_SUCCESS;
+            for (VMCPUID idCpu = 0; idCpu < pVM->cCpus && RT_SUCCESS(rc); idCpu++)
+                rc = nemR3LnxMsrsGetSet(pVM->apCpusR3[idCpu], true /*fSet*/, paMsrs[idCpu].cMsrs,
+                                        paMsrs[idCpu].aidMsrs, paMsrs[idCpu].auValues);
+            RTMemFree(paMsrs);
+            if (RT_FAILURE(rc))
+                return SSMR3SetLoadError(pSSM, rc, RT_SRC_POS, "Restoring the Hyper-V MSRs in KVM failed");
+        }
+    }
+
     return VINF_SUCCESS;
 }
 
@@ -533,6 +950,12 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
      * Add the KVM paravirtualization features KVM implements itself.
      */
     int rcPv = nemR3LnxAddKvmPvFeatures(pVM);
+    AssertRCReturn(rcPv, rcPv);
+
+    /*
+     * The Hyper-V interface of KVM, when the guest gets it.
+     */
+    rcPv = nemR3LnxSetupKvmHyperV(pVM);
     AssertRCReturn(rcPv, rcPv);
 
     /*
@@ -694,6 +1117,36 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
 
     /* KVM paravirtualization range: 4b56_4d00 to 4b56_4d40.  The clock and PV EOI
        MSRs stay with GIM in ring-3, KVM does the steal time. */
+    /* Hyper-V range: 4000_0000 to 4000_0200, all handled by KVM when it provides the interface. */
+    MSR_RANGE_BEGIN(0x40000000, 0x40000200, KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE);
+    if (pVM->nem.s.fKvmHyperV)
+    {
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_GUEST_OS_ID);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_HYPERCALL);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_VP_INDEX);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_VP_RUNTIME);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_TIME_REF_COUNT);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_REFERENCE_TSC);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_TSC_FREQUENCY);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_APIC_FREQUENCY);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_EOI);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_ICR);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_TPR);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_VP_ASSIST_PAGE);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_SCONTROL);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_SVERSION);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_SIEFP);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_SIMP);
+        MSR_RANGE_ADD(NEM_LNX_HV_MSR_EOM);
+        for (uint32_t i = 0; i < 16; i++)
+            MSR_RANGE_ADD(NEM_LNX_HV_MSR_SINT0 + i);
+        for (uint32_t i = 0; i < 8; i++)
+            MSR_RANGE_ADD(NEM_LNX_HV_MSR_STIMER0_CONFIG + i);
+        if (pVM->nem.s.fKvmHvTscInvariant)
+            MSR_RANGE_ADD(NEM_LNX_HV_MSR_TSC_INVARIANT_CONTROL);
+    }
+    MSR_RANGE_END(64);
+
     MSR_RANGE_BEGIN(0x4b564d00, 0x4b564d40, KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE);
     if (pVM->nem.s.fKvmStealTime)
         MSR_RANGE_ADD(MSR_KVM_STEAL_TIME);
@@ -1767,6 +2220,23 @@ VMM_INT_DECL(int) NEMHCResumeCpuTickOnAll(PVMCC pVM, PVMCPUCC pVCpu, uint64_t uP
         AssertMsgReturn(rcLnx == 1, ("rc=%d errno=%d\n", rcLnx, errno), VERR_NEM_SET_TSC);
     }
 
+    /*
+     * The Hyper-V reference time of KVM is its kvmclock, which starts at zero in a
+     * new process and runs on while the VM is paused.  Make it follow the guest
+     * TSC instead, which we pause and restore: ns since the TSC was zero.  Then
+     * the synthetic timers need arming again for the new reference time.
+     */
+    if (pVM->nem.s.fKvmHyperV)
+    {
+        uint64_t const uTscHz = TMCpuTicksPerSecond(pVM);
+        struct kvm_clock_data Clk;
+        RT_ZERO(Clk);
+        Clk.clock = uPausedTscValue / uTscHz * RT_NS_1SEC + uPausedTscValue % uTscHz * RT_NS_1SEC / uTscHz;
+        rcLnx = ioctl(pVM->nem.s.fdVm, KVM_SET_CLOCK, &Clk);
+        AssertLogRelMsg(rcLnx == 0, ("NEM: KVM_SET_CLOCK(%#RX64) failed: errno=%d\n", Clk.clock, errno));
+        nemR3LnxHvRearmSTimers(pVM);
+    }
+
     if (fRearmDeadlines)
         for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
             if (auTscDeadlines[idCpu])
@@ -2494,8 +2964,22 @@ static VBOXSTRICTRC nemHCLnxHandleExit(PVMCC pVM, PVMCPUCC pVCpu, struct kvm_run
             PDMIoApicBroadcastEoi(pVCpu->CTX_SUFF(pVM), pRun->eoi.vector);
             return VINF_SUCCESS;
         case KVM_EXIT_HYPERV:
-            AssertFailed();
-            break;
+            /* Only with the Hyper-V interface of KVM: SynIC MSR writes (for a VMBus we don't
+               have) and hypercalls KVM leaves to user space (we offer none of them). */
+            switch (pRun->hyperv.type)
+            {
+                case KVM_EXIT_HYPERV_SYNIC:
+                case KVM_EXIT_HYPERV_SYNDBG:
+                    return VINF_SUCCESS;
+                case KVM_EXIT_HYPERV_HCALL:
+                    LogRelMax(16, ("NEM: Hyper-V hypercall %#RX64 not implemented (vCPU #%u)\n",
+                                   pRun->hyperv.u.hcall.input, pVCpu->idCpu));
+                    pRun->hyperv.u.hcall.result = 2; /* HV_STATUS_INVALID_HYPERCALL_CODE */
+                    return VINF_SUCCESS;
+                default:
+                    AssertLogRelMsgFailed(("NEM: Unknown KVM_EXIT_HYPERV type %u\n", pRun->hyperv.type));
+                    return VINF_SUCCESS;
+            }
 
         case KVM_EXIT_DIRTY_RING_FULL:
             AssertFailed();

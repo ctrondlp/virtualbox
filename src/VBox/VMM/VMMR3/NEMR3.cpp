@@ -99,6 +99,7 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
 #ifdef RT_OS_LINUX
                                   "|TscDeadline"
                                   "|KvmPvFeatures"
+                                  "|KvmHyperV"
 #endif
 #ifdef RT_OS_WINDOWS
                                   "|UseRing0Runloop"

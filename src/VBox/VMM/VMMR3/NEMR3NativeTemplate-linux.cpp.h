@@ -920,8 +920,17 @@ static int nemR3LnxDisableGimHyperV(PVM pVM)
         AssertLogRelMsgReturn(RT_SUCCESS(rc) || rc == VERR_CFGM_VALUE_NOT_FOUND, ("%Rrc\n", rc), rc);
         if (RT_SUCCESS(rc) && !strcmp(szProvider, "HyperV"))
         {
-            LogRel(("NEM: Adjusting GIM configuration from HyperV to Minimal mode.  HyperV is currently not supported for GIM on NEM!\n"));
-            LogRel(("NEM: Disable KVM if you need the HyperV GIM provider for your guests!\n"));
+#ifdef VBOX_VMM_TARGET_X86
+            /* KVM can provide the Hyper-V interface itself, see nemR3LnxSetupKvmHyperV. */
+            pVM->nem.s.fKvmHyperV = nemR3LnxWantKvmHyperV(pVM);
+            if (pVM->nem.s.fKvmHyperV)
+                LogRel(("NEM: The Hyper-V interface is provided by KVM; GIM uses Minimal mode.\n"));
+            else
+#endif
+            {
+                LogRel(("NEM: Adjusting GIM configuration from HyperV to Minimal mode.  HyperV is currently not supported for GIM on NEM!\n"));
+                LogRel(("NEM: Disable KVM if you need the HyperV GIM provider for your guests!\n"));
+            }
             rc = CFGMR3RemoveValue(pCfg, "Provider");
             rc = CFGMR3InsertString(pCfg, "Provider", "Minimal");
             AssertLogRelRCReturn(rc, rc);

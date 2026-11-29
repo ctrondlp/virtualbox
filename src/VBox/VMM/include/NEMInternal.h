@@ -242,6 +242,14 @@ typedef struct NEM
     /** Set if the guest has the KVM steal time (and PV TLB flush), with KVM
      *  handling MSR_KVM_STEAL_TIME. */
     bool                        fKvmStealTime;
+    /** Set if the guest gets the Hyper-V interface implemented by KVM (instead of
+     *  the GIM Hyper-V provider, which isn't available with KVM). */
+    bool                        fKvmHyperV;
+    /** Set if HV_X64_MSR_TSC_INVARIANT_CONTROL is offered (fKvmHyperV). */
+    bool                        fKvmHvTscInvariant;
+    /** Hyper-V MSRs loaded from a saved state, to be given to KVM when the load
+     *  is done (fKvmHyperV). */
+    R3PTRTYPE(struct NEMLNXHVMSRS *) paHvMsrsLoaded;
 # endif
     /** Size of the nested virt state, 0 if not supported. */
     uint32_t                    cbNestedState;
