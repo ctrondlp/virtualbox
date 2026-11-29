@@ -330,6 +330,24 @@ every host, not only on Linux; it was found and measured on KVM.
 
 Not tested: Windows guests with the Guest Additions installed, Linux guests with VirtualBox's own Guest Additions.
 
+## 16. Linux hosts (KVM): the TSC-deadline timer
+
+*Branch:* `nem-linux-tsc-deadline`
+
+The KVM in-kernel APIC has the TSC-deadline mode of the local APIC timer, but the guest was never told (VirtualBox's own
+APIC does not have it), so guests used the one-shot mode: each timer is an initial count, converted from the APIC bus
+clock, written to the APIC. Guests now get TSC-deadline mode on KVM, where each timer is one MSR write that KVM handles in
+the kernel (`VBoxInternal/NEM/TscDeadline` = 0 turns it off). The pending deadline is kept in saved states and set again
+after a restore or resume, once the guest TSC has been put back.
+
+| Fedora 45 guest, 4 virtual CPUs pinned, 3 boots each | One-shot | TSC deadline | QEMU/KVM |
+|---|---|---|---|
+| 50 µs sleeps on every CPU, wake-ups per second | 37.9-38.4k | **39.7-39.9k** | 39.4k |
+| Average lateness of a wake-up | 54.0-55.6 µs | **50.1-50.7 µs** | 51.5 µs |
+
+Ping-pong between CPUs did not change beyond its usual spread. Checked: save/restore and pause/resume with timers running on
+every CPU, VM reset with busy CPUs, Windows 10 boot and clock.
+
 ## Measured guidance (no code change)
 
 For guests on this host, from a Debian 13 guest with 8 virtual CPUs:
