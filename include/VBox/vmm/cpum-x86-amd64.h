@@ -82,6 +82,9 @@ typedef enum CPUMCPUIDFEATURE
     CPUMCPUIDFEATURE_HVP,
     /** The speculation control feature bits. (StExt) */
     CPUMCPUIDFEATURE_SPEC_CTRL,
+    /** The TSC deadline timer mode of the APIC. (Std)
+     * Only for APIC implementations that have it (the KVM in-kernel one). */
+    CPUMCPUIDFEATURE_TSC_DEADLINE,
     /** 32bit hackishness. */
     CPUMCPUIDFEATURE_32BIT_HACK = 0x7fffffff
 } CPUMCPUIDFEATURE;

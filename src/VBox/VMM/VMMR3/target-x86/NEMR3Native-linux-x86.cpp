@@ -170,6 +170,12 @@ static int nemR3LnxInitSetupVm(PVM pVM, PRTERRINFO pErrInfo)
 }
 
 
+#ifndef MSR_IA32_TSC_DEADLINE
+/** The TSC deadline MSR of the APIC timer (Intel SDM). */
+# define MSR_IA32_TSC_DEADLINE  UINT32_C(0x000006e0)
+#endif
+
+
 /**
  * Queries a single MSR.
  *
@@ -244,6 +250,68 @@ static int nemR3LnxUpdateCpuIdsLeaves(PVM pVM, PVMCPU pVCpu)
     int rcLnx = ioctl(pVCpu->nem.s.fdVCpu, KVM_SET_CPUID2, pReq);
     AssertLogRelMsgReturn(rcLnx == 0, ("rcLnx=%d errno=%d cLeaves=%#x\n", rcLnx, errno, cLeaves), RTErrConvertFromErrno(errno));
 
+    return VINF_SUCCESS;
+}
+
+
+/** The nem-lnx saved state version with the TSC deadlines. */
+#define NEM_LNX_SAVED_STATE_VERSION                 2
+/** The nem-lnx saved state version without any data. */
+#define NEM_LNX_SAVED_STATE_VERSION_NO_DATA         1
+
+
+/**
+ * @callback_method_impl{FNSSMINTSAVEEXEC,
+ *          Saves the TSC deadline of each vCPU, which KVM keeps outside the APIC
+ *          page.}
+ */
+static DECLCALLBACK(int) nemR3LnxSaveExec(PVM pVM, PSSMHANDLE pSSM)
+{
+    SSMR3PutBool(pSSM, pVM->nem.s.fTscDeadline);
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        uint64_t uTscDeadline = 0;
+        if (pVM->nem.s.fTscDeadline)
+        {
+            int rc = nemR3LnxMsrQueryOne(pVM->apCpusR3[idCpu], MSR_IA32_TSC_DEADLINE, &uTscDeadline);
+            AssertRCReturn(rc, rc);
+        }
+        SSMR3PutU64(pSSM, uTscDeadline);
+    }
+    return SSMR3PutU32(pSSM, UINT32_MAX); /* terminator */
+}
+
+
+/**
+ * @callback_method_impl{FNSSMINTLOADEXEC}
+ */
+static DECLCALLBACK(int) nemR3LnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVersion, uint32_t uPass)
+{
+    Assert(uPass == SSM_PASS_FINAL); RT_NOREF(uPass);
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded = 0;
+    if (uVersion == NEM_LNX_SAVED_STATE_VERSION_NO_DATA)
+        return VINF_SUCCESS;
+    if (uVersion != NEM_LNX_SAVED_STATE_VERSION)
+        return VERR_SSM_UNSUPPORTED_DATA_UNIT_VERSION;
+
+    bool fTscDeadline = false;
+    SSMR3GetBool(pSSM, &fTscDeadline);
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        uint64_t uTscDeadline = 0;
+        int rc = SSMR3GetU64(pSSM, &uTscDeadline);
+        AssertRCReturn(rc, rc);
+        if (pVM->nem.s.fTscDeadline)
+            pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded = uTscDeadline;
+        else if (uTscDeadline)
+            LogRel(("NEM: Dropping TSC deadline %#RX64 of vCPU #%u, no TSC deadline timer here\n", uTscDeadline, idCpu));
+    }
+
+    uint32_t u32;
+    int rc = SSMR3GetU32(pSSM, &u32);
+    AssertRCReturn(rc, rc);
+    AssertMsgReturn(u32 == UINT32_MAX, ("%#x\n", u32), VERR_SSM_DATA_UNIT_FORMAT_CHANGED);
     return VINF_SUCCESS;
 }
 
@@ -399,6 +467,8 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
         MSR_RANGE_ADD(MSR_IA32_X2APIC_TIMER_DCR);
         MSR_RANGE_ADD(MSR_IA32_X2APIC_SELF_IPI);
 #endif
+        if (pVM->nem.s.fTscDeadline)
+            MSR_RANGE_ADD(MSR_IA32_TSC_DEADLINE);
     }
     if (pVM->cpum.ro.GuestFeatures.fVmx)
     {
@@ -493,13 +563,13 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
     }
 
     /*
-     * Register the saved state data unit, only required to set the initial MP state correctly,
-     * after a saved state was loaded.
+     * Register the saved state data unit, required to set the initial MP state correctly
+     * after a saved state was loaded, and for the TSC deadlines KVM keeps outside the APIC.
      */
-    int rc = SSMR3RegisterInternal(pVM, "nem-lnx", 1, 0 /*uVersion*/, 0 /*cbGuess*/,
+    int rc = SSMR3RegisterInternal(pVM, "nem-lnx", 1, NEM_LNX_SAVED_STATE_VERSION, sizeof(uint64_t) * pVM->cCpus + 8,
                                    NULL, NULL, NULL,
-                                   NULL, NULL, NULL,
-                                   NULL, NULL, nemR3LnxLoadDone);
+                                   NULL, nemR3LnxSaveExec, NULL,
+                                   NULL, nemR3LnxLoadExec, nemR3LnxLoadDone);
     if (RT_FAILURE(rc))
         return rc;
 
@@ -1464,6 +1534,29 @@ VMM_INT_DECL(int) NEMHCResumeCpuTickOnAll(PVMCC pVM, PVMCPUCC pVCpu, uint64_t uP
     /*
      * Call the offical API to do the job.
      */
+    /*
+     * KVM arms the TSC deadline timer for the guest TSC at the time of the
+     * MSR write, so setting the TSC below doesn't move a pending deadline.
+     * Fetch the deadlines (or take the ones from the saved state) and write
+     * them again once the TSC is set, so they expire at the right guest time.
+     */
+    uint64_t auTscDeadlines[VMM_MAX_CPU_COUNT];
+    bool     fRearmDeadlines = false;
+    if (pVM->nem.s.fTscDeadline)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            PVMCPU pVCpuDst = pVM->apCpusR3[idCpu];
+            uint64_t uTscDeadline = pVCpuDst->nem.s.uTscDeadlineLoaded;
+            pVCpuDst->nem.s.uTscDeadlineLoaded = 0;
+            if (!uTscDeadline)
+            {
+                int rc = nemR3LnxMsrQueryOne(pVCpuDst, MSR_IA32_TSC_DEADLINE, &uTscDeadline);
+                AssertRCReturn(rc, rc);
+            }
+            auTscDeadlines[idCpu] = uTscDeadline;
+            fRearmDeadlines |= uTscDeadline != 0;
+        }
+
     if (pVM->cCpus > 1)
         RTThreadYield(); /* Try decrease the chance that we get rescheduled in the middle. */
 
@@ -1495,6 +1588,17 @@ VMM_INT_DECL(int) NEMHCResumeCpuTickOnAll(PVMCC pVM, PVMCPUCC pVCpu, uint64_t uP
         rcLnx = ioctl(pVCpuDst->nem.s.fdVCpu, KVM_SET_MSRS, &uBuf);
         AssertMsgReturn(rcLnx == 1, ("rc=%d errno=%d\n", rcLnx, errno), VERR_NEM_SET_TSC);
     }
+
+    if (fRearmDeadlines)
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+            if (auTscDeadlines[idCpu])
+            {
+                uBuf.Core.entries[0].index = MSR_IA32_TSC_DEADLINE;
+                uBuf.Core.entries[0].data  = auTscDeadlines[idCpu];
+                rcLnx = ioctl(pVM->apCpusR3[idCpu]->nem.s.fdVCpu, KVM_SET_MSRS, &uBuf);
+                AssertLogRelMsg(rcLnx == 1, ("NEM: Setting the TSC deadline of vCPU #%u failed: rc=%d errno=%d\n",
+                                             idCpu, rcLnx, errno));
+            }
 
     return VINF_SUCCESS;
 #endif
