@@ -1075,7 +1075,45 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
     AssertReturn(pVM->nem.s.fdVm >= 0, VERR_WRONG_ORDER);
     AssertReturn(pVM->bMainExecutionEngine == VM_EXEC_ENGINE_NATIVE_API, VERR_WRONG_ORDER);
 
-    /** @todo */
+#ifdef VBOX_VMM_TARGET_X86
+    /*
+     * Give CPUM the IA32_ARCH_CAPABILITIES value KVM supports, so the guest
+     * learns which CPU bugs it doesn't have (RDCL_NO, MDS_NO, ...).  Without
+     * this the guest reads 0 and assumes it has all of them: a Linux guest
+     * then enables PTI and clears CPU buffers on every kernel exit, which is
+     * slow, and still reports itself vulnerable to others.  The darwin backend
+     * does the same with hv_vmx_get_msr_info.
+     */
+    uint64_t fHostArchVal = 0;
+    bool     fHasArchCap  = false;
+    if (   RTX86IsValidStdRange(ASMCpuId_EAX(0))
+        && ASMCpuId_EAX(0) >= 7
+        && (ASMCpuId_EDX(1) & X86_CPUID_FEATURE_EDX_MSR))
+    {
+        uint32_t fStdExtFeaturesEdx = 0;
+        ASMCpuIdExSlow(7, 0, 0, 0, NULL, NULL, NULL, &fStdExtFeaturesEdx);
+        if (fStdExtFeaturesEdx & X86_CPUID_STEXT_FEATURE_EDX_ARCHCAP)
+        {
+            union
+            {
+                struct kvm_msrs Core;
+                uint8_t         ab[sizeof(struct kvm_msrs) + sizeof(struct kvm_msr_entry)];
+            } uBuf;
+            RT_ZERO(uBuf);
+            uBuf.Core.nmsrs             = 1;
+            uBuf.Core.entries[0].index  = MSR_IA32_ARCH_CAPABILITIES;
+            int rcLnx = ioctl(pVM->nem.s.fdKvm, KVM_GET_MSRS, &uBuf); /* System ioctl: what KVM offers guests. */
+            if (rcLnx == 1)
+            {
+                fHasArchCap  = true;
+                fHostArchVal = uBuf.Core.entries[0].data;
+            }
+            else
+                LogRel(("NEM: Querying IA32_ARCH_CAPABILITIES from KVM failed: rcLnx=%d errno=%d\n", rcLnx, errno));
+        }
+    }
+    CPUMCpuIdApplyX86HostArchCapabilities(pVM, fHasArchCap, fHostArchVal);
+#endif
 
     return VINF_SUCCESS;
 }
