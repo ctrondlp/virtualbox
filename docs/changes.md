@@ -33,6 +33,13 @@ in this fork.
 | `iprt-win-ecoqos-optout` | IPRT/win: Opt VM processes out of power throttling (EcoQoS) | Planned for upstream |
 | `iprt-win-highres-waits` | IPRT/win: High resolution timed waits for semaphores in VM processes | local: the gain was measured only without the kernel driver, so there is no case for official builds ([why](speed.html#6-high-resolution-waits)) |
 
+## Speed on Linux (KVM) hosts
+
+| Branch | What it does | Status |
+|---|---|---|
+| `nem-linux-arch-caps` | The guest gets the IA32_ARCH_CAPABILITIES value KVM supports (it read 0 and assumed every CPU bug, so Linux enabled PTI and buffer clearing), and the speculation control features with KVM handling their MSRs: the same mitigations as on the host, and wake-ups between CPUs 20-40 % faster | local for now ([speed page](speed.html#13-linux-hosts-kvm-guests-no-longer-assume-every-cpu-bug)) |
+| `nem-linux-large-pages` | Guest RAM in transparent huge pages by default on KVM: random memory accesses about 30 % faster, the same as QEMU/KVM | local for now ([speed page](speed.html#14-linux-hosts-kvm-guest-ram-in-huge-pages)) |
+
 ## Correctness fixes
 
 | Branch | What it does | Status |

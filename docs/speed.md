@@ -270,6 +270,44 @@ Checked with the timers on: save and restore after logon and while the benchmark
 state of the previous build (it keeps its RTC clock), and 1 and 2 virtual CPUs; all ran their benchmark and shut down
 normally. Not tested: Windows 11, the build with the kernel driver, and a debug build.
 
+## 13. Linux hosts (KVM): guests no longer assume every CPU bug
+
+*Branch:* `nem-linux-arch-caps`
+
+On a Linux host the guest read 0 from IA32_ARCH_CAPABILITIES, the MSR in which a CPU says which speculative execution
+bugs it does *not* have, so a Linux guest assumed all of them: page table isolation (PTI) and clearing the CPU buffers on
+every kernel exit, on a host that has neither bug. At the same time it got no IBRS, IBPB, STIBP or SSBD, so it fell back on
+retpolines and reported itself vulnerable to speculative store bypass and retbleed. The guest now gets the value KVM
+supports, and the speculation control features with KVM handling their MSRs in the kernel (on by default for KVM,
+`VBoxInternal/NEM/SpecCtrl` = 0 turns them off).
+
+Fedora 45 guest with 4 virtual CPUs on a Fedora 45 host (Core i7-10750H):
+
+| | Before | After | QEMU/KVM, same host and disk |
+|---|---|---|---|
+| Meltdown, MDS, L1TF | mitigated (PTI, buffer clearing) | not affected | not affected |
+| Spectre v2, retbleed, store bypass | retpolines, vulnerable, vulnerable | enhanced IBRS, enhanced IBRS, SSBD | the same as after |
+| Futex ping-pong between two virtual CPUs | about 137k per second | 145-230k per second | 200-235k per second |
+
+The ping-pong result varies from boot to boot even with the virtual CPUs pinned to separate host cores (some boots stay
+near 145k, most reach 210-230k); the cause is not found yet. QEMU's numbers come from its default `-cpu host`, which also
+offers the guest some paravirtual features VirtualBox doesn't (PV IPIs, PV TLB flush, TSC deadline timer).
+
+## 14. Linux hosts (KVM): guest RAM in huge pages
+
+*Branch:* `nem-linux-large-pages`
+
+Guest RAM lived in 4 KiB host pages: VirtualBox only asks for transparent huge pages when the VM's large pages setting is
+on, and it is off by default. With KVM they are now used by default (`VBoxInternal/NEM/LargePages` = 0 turns them off), so
+KVM maps the RAM with 2 MB pages. Same host and guest, virtual CPUs pinned:
+
+| | 4 KiB pages | Huge pages | QEMU/KVM |
+|---|---|---|---|
+| Dependent random reads over 2 GB, per access | 158-162 ns | **110-113 ns** | 111-114 ns |
+| 4 KiB random disk reads, queue depth 32 | 16.6k per second | 17.9k per second | 18.7k per second |
+
+Timers, ping-pong and the other disk results did not change.
+
 ## Measured guidance (no code change)
 
 For guests on this host, from a Debian 13 guest with 8 virtual CPUs:
