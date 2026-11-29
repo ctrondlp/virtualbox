@@ -895,6 +895,77 @@ static DECLCALLBACK(VBOXSTRICTRC) nemR3LnxFixThreadPoke(PVM pVM, PVMCPU pVCpu, v
     RT_NOREF(pVM, pvUser);
     int rc = RTThreadControlPokeSignal(pVCpu->hThread, true /*fEnable*/);
     AssertLogRelRC(rc);
+#ifdef VBOX_VMM_TARGET_X86
+    /*
+     * Other threads wake an EMT out of KVM_RUN with RTThreadPoke.  A poke that
+     * arrives after the EMT checked its force flags but before it entered
+     * KVM_RUN was taken in ring-3, and KVM_RUN then slept in a halted guest
+     * until some other event: the timer EMT missed its timers and the virtual
+     * sync clock fell behind or stopped.  Keep the poke signal blocked in
+     * ring-3 and let KVM unblock it only while it runs the vCPU
+     * (KVM_SET_SIGNAL_MASK), so an early poke stays pending and makes KVM_RUN
+     * return EINTR right away.  The run loop drains it afterwards.
+     */
+    if (RT_SUCCESS(rc))
+    {
+        sigset_t SetInRun, SetInRing3;
+        pthread_sigmask(SIG_BLOCK, NULL, &SetInRun);        /* current mask, poke signal unblocked */
+        rc = RTThreadControlPokeSignal(pVCpu->hThread, false /*fEnable*/);
+        pthread_sigmask(SIG_BLOCK, NULL, &SetInRing3);
+        int iSigPoke = 0;
+        for (int iSig = 1; iSig <= 64 && RT_SUCCESS(rc); iSig++)
+            if (sigismember(&SetInRing3, iSig) == 1 && sigismember(&SetInRun, iSig) != 1)
+            {
+                iSigPoke = iSig;
+                break;
+            }
+
+        int iErr = EINVAL;
+        if (iSigPoke)
+        {
+            /* The kernel's sigset is 64 bits on x86 (signal n is bit n-1). */
+            uint64_t fKernelSet = 0;
+            for (int iSig = 1; iSig <= 64; iSig++)
+                if (sigismember(&SetInRun, iSig) == 1)
+                    fKernelSet |= RT_BIT_64(iSig - 1);
+            union
+            {
+                struct kvm_signal_mask Hdr;
+                uint8_t                ab[sizeof(struct kvm_signal_mask) + sizeof(uint64_t)];
+            } uMask;
+            uMask.Hdr.len = sizeof(uint64_t);
+            memcpy(&uMask.Hdr.sigset[0], &fKernelSet, sizeof(fKernelSet));
+            iErr = ioctl(pVCpu->nem.s.fdVCpu, KVM_SET_SIGNAL_MASK, &uMask) == 0 ? 0 : errno;
+        }
+        if (!iErr)
+        {
+            ASMAtomicWriteS32(&pVM->nem.s.iSigPokeInKvmRunOnly, iSigPoke);
+
+            /* The timer kick: a timer that sends this EMT the poke signal when its next TM timer is due. */
+            struct sigevent Sev;
+            RT_ZERO(Sev);
+            Sev.sigev_notify          = SIGEV_THREAD_ID;
+            Sev.sigev_signo           = iSigPoke;
+            Sev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+            timer_t hTimer;
+            if (timer_create(CLOCK_MONOTONIC, &Sev, &hTimer) == 0)
+            {
+                pVCpu->nem.s.hTimerKick      = (void *)hTimer;
+                pVCpu->nem.s.fTimerKickValid = true;
+            }
+            else
+                LogRel(("NEM: timer_create for the timer kick of vCPU %u failed: errno=%d\n", pVCpu->idCpu, errno));
+        }
+        else
+        {
+            /* Fall back on the racy behaviour: poke signal unblocked everywhere. */
+            LogRel(("NEM: Could not restrict the poke signal to KVM_RUN on vCPU %u (signal %d, errno %d)\n",
+                    pVCpu->idCpu, iSigPoke, iErr));
+            RTThreadControlPokeSignal(pVCpu->hThread, true /*fEnable*/);
+            /* iSigPokeInKvmRunOnly stays as other EMTs set it; draining is harmless here. */
+        }
+    }
+#endif
     return VINF_SUCCESS;
 }
 
@@ -1004,6 +1075,7 @@ DECLHIDDEN(int) nemR3NativeInit(PVM pVM, bool fFallback, bool fForced)
                         STAMR3RegisterF(pVM, &pNemCpu->StatImportOnDemand,      STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of on-demand state imports",      "/NEM/CPU%u/ImportOnDemand", idCpu);
                         STAMR3RegisterF(pVM, &pNemCpu->StatImportOnReturn,      STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of state imports on loop return", "/NEM/CPU%u/ImportOnReturn", idCpu);
                         STAMR3RegisterF(pVM, &pNemCpu->StatImportOnReturnSkipped, STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of skipped state imports on loop return", "/NEM/CPU%u/ImportOnReturnSkipped", idCpu);
+                        STAMR3RegisterF(pVM, &pNemCpu->StatTimerKickArm,        STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Times the timer kick was armed", "/NEM/CPU%u/TimerKickArm", idCpu);
                         STAMR3RegisterF(pVM, &pNemCpu->StatImportPendingInterrupt, STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of times an interrupt was pending when importing from KVM", "/NEM/CPU%u/ImportPendingInterrupt", idCpu);
                         STAMR3RegisterF(pVM, &pNemCpu->StatExportPendingInterrupt, STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of times an interrupt was pending when exporting to KVM", "/NEM/CPU%u/ExportPendingInterrupt", idCpu);
                         STAMR3RegisterF(pVM, &pNemCpu->StatFlushExitOnReturn,   STAMTYPE_COUNTER, STAMVISIBILITY_ALWAYS, STAMUNIT_OCCURENCES, "Number of times a KVM_EXIT_IO or KVM_EXIT_MMIO was flushed before returning to EM", "/NEM/CPU%u/FlushExitOnReturn", idCpu);
@@ -1103,6 +1175,11 @@ DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 #ifdef VBOX_VMM_TARGET_X86
         if (pVCpu->nem.s.pNestedState)
             RTMemFree(pVCpu->nem.s.pNestedState);
+        if (pVCpu->nem.s.fTimerKickValid)
+        {
+            timer_delete((timer_t)pVCpu->nem.s.hTimerKick);
+            pVCpu->nem.s.fTimerKickValid = false;
+        }
 #endif
     }
 
