@@ -99,6 +99,10 @@ typedef struct KVMAPIC
     /** The max supported APIC mode from CFGM.  */
     PDMAPICMODE                 enmMaxMode;
     /** @} */
+
+    /** Round robin counter for lowest priority interrupts from the I/O APIC, see
+     * apicR3KvmBusDeliver. */
+    uint32_t volatile           uLowPrioNext;
 } KVMAPIC;
 /** Pointer to KVM APIC VM instance data. */
 typedef KVMAPIC *PKVMAPIC;
@@ -121,6 +125,10 @@ typedef struct KVMAPICCPU
     uint32_t                    uEsrInternal;
     /** The vCPU file descriptor. */
     int                         iFdVCpu;
+    /** The logical destination (LDR bits 31:24) and destination format model
+     * (DFR bits 31:28) of this APIC as last seen by its own EMT, see
+     * apicR3KvmCacheLogicalId.  Bit 31 set: valid. */
+    uint32_t volatile           uLogicalIdCache;
 
     /** @name APIC statistics.
      * @{ */
