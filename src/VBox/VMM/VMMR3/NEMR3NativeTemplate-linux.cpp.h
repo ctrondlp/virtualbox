@@ -1147,7 +1147,11 @@ DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 
 DECLHIDDEN(void) nemR3NativeReset(PVM pVM)
 {
+#ifdef VBOX_VMM_TARGET_X86
+    nemR3LnxResetKvmPv(pVM);
+#else
     RT_NOREF(pVM);
+#endif
 }
 
 

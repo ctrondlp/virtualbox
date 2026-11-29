@@ -239,6 +239,9 @@ typedef struct NEM
     /** Set if the guest has the TSC deadline timer of the KVM in-kernel APIC
      *  (CPUID and MSR_IA32_TSC_DEADLINE). */
     bool                        fTscDeadline;
+    /** Set if the guest has the KVM steal time (and PV TLB flush), with KVM
+     *  handling MSR_KVM_STEAL_TIME. */
+    bool                        fKvmStealTime;
 # endif
     /** Size of the nested virt state, 0 if not supported. */
     uint32_t                    cbNestedState;
@@ -473,6 +476,8 @@ typedef struct NEMCPU
     /** The TSC deadline loaded from a saved state, to be given to KVM
      *  once the guest TSC has been restored (0 if none). */
     uint64_t                    uTscDeadlineLoaded;
+    /** The MSR_KVM_STEAL_TIME value loaded from a saved state. */
+    uint64_t                    uStealTimeMsrLoaded;
 # endif
 # ifdef VBOX_VMM_TARGET_ARMV8
     /** The IRQ device levels from device_irq_level. */
