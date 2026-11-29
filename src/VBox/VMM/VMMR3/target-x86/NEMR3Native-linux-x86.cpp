@@ -433,6 +433,13 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
         MSR_RANGE_ADD(MSR_IA32_VMX_PROCBASED_CTLS3);
         MSR_RANGE_ADD(MSR_IA32_VMX_EXIT_CTLS2);
     }
+    /* Speculation control: KVM does these with the real register, ring-3 can't. */
+    if (pVM->cpum.ro.GuestFeatures.fIbrs || pVM->cpum.ro.GuestFeatures.fStibp || pVM->cpum.ro.GuestFeatures.fSsbd)
+        MSR_RANGE_ADD(MSR_IA32_SPEC_CTRL);
+    if (pVM->cpum.ro.GuestFeatures.fIbpb)
+        MSR_RANGE_ADD(MSR_IA32_PRED_CMD);
+    if (pVM->cpum.ro.GuestFeatures.fFlushCmd)
+        MSR_RANGE_ADD(MSR_IA32_FLUSH_CMD);
     /** @todo more? */
     MSR_RANGE_END(64);
 
@@ -801,6 +808,8 @@ static int nemHCLnxImportState(PVMCPUCC pVCpu, uint64_t fWhat, PCPUMCTX pCtx, st
         if (fWhat & CPUMCTX_EXTRN_OTHER_MSRS)
         {
             ADD_MSR(MSR_IA32_CR_PAT, pCtx->msrPAT);
+            if (pVM->cpum.ro.GuestFeatures.fIbrs || pVM->cpum.ro.GuestFeatures.fStibp || pVM->cpum.ro.GuestFeatures.fSsbd)
+                ADD_MSR(MSR_IA32_SPEC_CTRL, pCtxMsrs->msr.SpecCtrl);
             /** @todo What do we _have_ to add here?
              * We also have: Mttr*, MiscEnable, FeatureControl. */
         }
@@ -1250,6 +1259,8 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
         if (fExtrn & CPUMCTX_EXTRN_OTHER_MSRS)
         {
             ADD_MSR(MSR_IA32_CR_PAT, pCtx->msrPAT);
+            if (pVM->cpum.ro.GuestFeatures.fIbrs || pVM->cpum.ro.GuestFeatures.fStibp || pVM->cpum.ro.GuestFeatures.fSsbd)
+                ADD_MSR(MSR_IA32_SPEC_CTRL, pCtxMsrs->msr.SpecCtrl);
 
             if (pVM->cpum.ro.GuestFeatures.fMtrr)
             {

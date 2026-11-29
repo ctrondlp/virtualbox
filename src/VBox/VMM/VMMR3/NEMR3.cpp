@@ -96,6 +96,10 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
                                   "Enabled"
                                   "|Allow64BitGuests"
                                   "|LovelyMesaDrvWorkaround"
+#ifdef RT_OS_LINUX
+                                  "|SpecCtrl"
+                                  "|LargePages"
+#endif
 #ifdef RT_OS_WINDOWS
                                   "|UseRing0Runloop"
                                   "|HyperVApic"
