@@ -239,6 +239,9 @@ typedef struct NEM
     bool                        fKvmApic;
     /** KVM_CAP_XCRS */
     bool                        fXcrs;
+    /** Set if the guest has the TSC deadline timer of the KVM in-kernel APIC
+     *  (CPUID and MSR_IA32_TSC_DEADLINE). */
+    bool                        fTscDeadline;
 # endif
     /** Size of the nested virt state, 0 if not supported. */
     uint32_t                    cbNestedState;
@@ -505,6 +508,11 @@ typedef struct NEMCPU
     R3PTRTYPE(struct kvm_run *) pRun;
     /** The nested virt state as fetched from KVM. */
     R3PTRTYPE(struct kvm_nested_state *) pNestedState;
+# ifdef VBOX_VMM_TARGET_X86
+    /** The TSC deadline loaded from a saved state, to be given to KVM
+     *  once the guest TSC has been restored (0 if none). */
+    uint64_t                    uTscDeadlineLoaded;
+# endif
 # ifdef VBOX_VMM_TARGET_ARMV8
     /** The IRQ device levels from device_irq_level. */
     uint64_t                    fIrqDeviceLvls;

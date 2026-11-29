@@ -4104,6 +4104,21 @@ VMMR3_INT_DECL(void) CPUMR3SetGuestCpuIdFeature(PVM pVM, CPUMCPUIDFEATURE enmFea
             break;
 
         /*
+         * The TSC deadline timer mode of the APIC.  Our own APIC doesn't implement
+         * it, so only an APIC that does (NEM with the KVM in-kernel APIC) sets it.
+         */
+        case CPUMCPUIDFEATURE_TSC_DEADLINE:
+            pLeaf = cpumCpuIdGetLeaf(pVM, UINT32_C(0x00000001));
+            if (!pLeaf)
+            {
+                LogRel(("CPUM: WARNING! Can't turn on the TSC deadline timer without leaf 1!\n"));
+                return;
+            }
+            pVM->cpum.s.aGuestCpuIdPatmStd[1].uEcx = pLeaf->uEcx |= X86_CPUID_FEATURE_ECX_TSCDEADL;
+            LogRel(("CPUM: SetGuestCpuIdFeature: Enabled the TSC deadline timer\n"));
+            break;
+
+        /*
          * Set the sysenter/sysexit bit in the standard feature mask.
          * Assumes the caller knows what it's doing! (host must support these)
          */
@@ -4418,6 +4433,11 @@ VMMR3_INT_DECL(bool) CPUMR3GetGuestCpuIdFeature(PVM pVM, CPUMCPUIDFEATURE enmFea
         case CPUMCPUIDFEATURE_RDTSCP:       return pVM->cpum.s.GuestFeatures.fRdTscP;
         case CPUMCPUIDFEATURE_HVP:          return pVM->cpum.s.GuestFeatures.fHypervisorPresent;
         case CPUMCPUIDFEATURE_SPEC_CTRL:    return pVM->cpum.s.GuestFeatures.fSpeculationControl;
+        case CPUMCPUIDFEATURE_TSC_DEADLINE:
+        {
+            PCCPUMCPUIDLEAF const pLeaf = cpumCpuIdGetLeaf(pVM, UINT32_C(0x00000001));
+            return pLeaf && (pLeaf->uEcx & X86_CPUID_FEATURE_ECX_TSCDEADL);
+        }
         case CPUMCPUIDFEATURE_INVALID:
         case CPUMCPUIDFEATURE_32BIT_HACK:
             break;
@@ -4462,6 +4482,13 @@ VMMR3_INT_DECL(void) CPUMR3ClearGuestCpuIdFeature(PVM pVM, CPUMCPUIDFEATURE enmF
                 pVM->cpum.s.aGuestCpuIdPatmStd[1].uEcx = pLeaf->uEcx &= ~X86_CPUID_FEATURE_ECX_X2APIC;
             pVM->cpum.s.GuestFeatures.fX2Apic = 0;
             Log(("CPUM: ClearGuestCpuIdFeature: Disabled x2APIC\n"));
+            break;
+
+        case CPUMCPUIDFEATURE_TSC_DEADLINE:
+            pLeaf = cpumCpuIdGetLeaf(pVM, UINT32_C(0x00000001));
+            if (pLeaf)
+                pVM->cpum.s.aGuestCpuIdPatmStd[1].uEcx = pLeaf->uEcx &= ~X86_CPUID_FEATURE_ECX_TSCDEADL;
+            Log(("CPUM: ClearGuestCpuIdFeature: Disabled the TSC deadline timer\n"));
             break;
 
 #if 0
