@@ -378,7 +378,8 @@ pgmPhysRomWriteHandler(PVMCC pVM, PVMCPUCC pVCpu, RTGCPHYS GCPhys, void *pvPhys,
                 }
                 if (RT_SUCCESS(rc))
                 {
-                    pgmPhysMemCopyWrapper<false>((uint8_t *)pvDstPage + (GCPhys & GUEST_PAGE_OFFSET_MASK), pvBuf, cbBuf);
+                    /* pvDstPage already includes the offset into the page (both branches above). */
+                    pgmPhysMemCopyWrapper<false>(pvDstPage, pvBuf, cbBuf);
                     pRomPage->LiveSave.fWrittenTo = true;
 
                     AssertMsg(    rc == VINF_SUCCESS
