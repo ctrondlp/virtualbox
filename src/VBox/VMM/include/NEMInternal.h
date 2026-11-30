@@ -565,6 +565,10 @@ typedef struct NEMCPU
     STAMCOUNTER                 StatExitHypercall;
     STAMCOUNTER                 StatExitDebug;
     STAMCOUNTER                 StatExitBusLock;
+    STAMCOUNTER                 StatExitIoApicEoi;
+    STAMCOUNTER                 StatExitHyperV;
+    /** The vector of the last KVM_EXIT_IOAPIC_EOI. */
+    uint32_t                    uLastIoApicEoiVector;
     STAMCOUNTER                 StatExitInternalErrorEmulation;
     STAMCOUNTER                 StatExitInternalErrorFatal;
 # if 0
