@@ -87,6 +87,9 @@ Linux guests did not need it (their clock interrupt is the APIC timer inside KVM
 (it picks the target of a lowest priority interrupt by hashing the vector), where Windows' NVMe driver still had its deferred
 work to do: the pin stayed asserted, that CPU took about 180,000 interrupts a second and the boot stopped at the logo. The
 APIC now picks the CPU in turn; Windows boots from NVMe in 16 to 31 s and reads and writes 256 MB in about 0.8 s.
+After a VM reset or a reboot from within Windows the storm came back, because the APIC kept the interrupt routes of the
+previous boot and so never learned the CPUs' logical IDs again: `nem-linux-reset-apic-routes` clears the routes on reset,
+and Windows now comes back from resets and reboots in about 15 s.
 
 Still open on a Linux host:
 

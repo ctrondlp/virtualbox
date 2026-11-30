@@ -60,6 +60,8 @@ in this fork.
 | `nem-linux-reset-mp-state` | Linux hosts (KVM): resetting a VM whose CPUs were busy crashed it or left it without a running CPU, because KVM kept the run state of the CPUs across the reset | Planned for upstream ([details](virtio-gpu.html#linux-hosts)) |
 | `nem-linux-timer-wakeup` | Linux hosts (KVM): Windows guests ran with their clock at a fraction of real time, Setup stalled and resets crawled, because the timer EMT was not woken from KVM when a timer came due and could lose the wake-up altogether | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-lowprio-rr` | Linux hosts (KVM): Windows on the NVMe controller of a BIOS VM hung at boot in an interrupt storm, because KVM sent every lowest priority interrupt of a pin to the same CPU; the CPU is now picked in turn | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-reset-apic-routes` | Linux hosts (KVM): the same storm came back after a VM reset or a reboot from within Windows, because the routes of the previous boot were kept and the CPUs were never picked in turn again; the routes are now cleared on reset | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-exit-stats` | Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind) | local for now |
 
 ## Storage and boot
 
@@ -67,6 +69,7 @@ in this fork.
 |---|---|---|
 | `bios-nvme-boot` | BIOS/NVMe: Boot from NVMe disks with the legacy PC BIOS | Planned for upstream ([storage page](storage.html#1-booting-from-nvme-with-the-bios-firmware)) |
 | `nvme-windows-no-cmb` | Main/NVMe: Leave the controller memory buffer out for Windows guests on BIOS | Planned for upstream ([storage page](storage.html#4-windows-guests-on-an-nvme-controller)) |
+| `nvme-cq-phase-tag` | The NVMe controller now keeps the phase tag of its completion queues as the NVMe spec says, instead of inverting the one it finds in guest memory (wrong when the guest did not zero the queue, as after a reset); also deasserts its interrupt pin on controller reset, and info nvme verbose shows the queues | Planned for upstream |
 
 ## Networking
 

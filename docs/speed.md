@@ -395,8 +395,8 @@ reset.
 
 The first boot after switching it on was busy for a few minutes (Windows adapting to the new interface); the numbers are
 from later boots. Checked: two save/restores (the performance counter only counted the time the guest ran, the clock kept
-the right rate, timers stayed fast), pause/resume. **Known problem, not caused by this:** after a VM reset, this Windows
-10 VM hangs while booting, with the Hyper-V interface on or off; being investigated.
+the right rate, timers stayed fast), pause/resume, VM resets and reboots from within Windows (these hung before
+`nem-linux-reset-apic-routes`, with the Hyper-V interface on or off).
 
 ## Measured guidance (no code change)
 
