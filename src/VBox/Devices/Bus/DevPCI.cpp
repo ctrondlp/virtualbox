@@ -70,6 +70,7 @@
 #include <iprt/string.h>
 
 #include "PciInline.h"
+#include "MsiCommon.h"
 #include "VBoxDD.h"
 #include "DevPciInternal.h"
 
@@ -310,6 +311,21 @@ DECLINLINE(int) get_pci_irq_level(PDEVPCIROOT pGlobals, int irq_num)
 static void pciSetIrqInternal(PPDMDEVINS pDevIns, PDEVPCIROOT pGlobals, PDEVPCIBUSCC pBusCC,
                               uint8_t uDevFn, PPDMPCIDEV pPciDev, int iIrq, int iLevel, uint32_t uTagSrc)
 {
+#ifdef VBOX_WITH_MSI_DEVICES
+    /* With MSI or MSI-X enabled the device doesn't use its INTx# pin (PCI 3.0,
+       6.8), see ich9pciSetIrqInternal. */
+    if (MsiIsEnabled(pPciDev))
+    {
+        MsiNotify(pDevIns, pBusCC->CTX_SUFF(pPciHlp), pPciDev, iIrq, iLevel, uTagSrc);
+        return;
+    }
+    if (MsixIsEnabled(pPciDev))
+    {
+        MsixNotify(pDevIns, pBusCC->CTX_SUFF(pPciHlp), pPciDev, iIrq, iLevel, uTagSrc);
+        return;
+    }
+#endif
+
     PDEVPCIBUS  pBus = &pGlobals->PciBus;
     uint8_t    *pbCfg = pDevIns->apPciDevs[1]->abConfig;
     const bool  fIsAcpiDevice = pPciDev->abConfig[2] == 0x13 && pPciDev->abConfig[3] == 0x71;
@@ -1293,7 +1309,7 @@ static DECLCALLBACK(int)   pciR3Construct(PPDMDEVINS pDevIns, int iInstance, PCF
     /*
      * Validate and read configuration.
      */
-    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "IOAPIC", "");
+    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "IOAPIC|MsiSupported", "");
 
     /* query whether we got an IOAPIC */
     bool fUseIoApic;
@@ -1302,7 +1318,19 @@ static DECLCALLBACK(int)   pciR3Construct(PPDMDEVINS pDevIns, int iInstance, PCF
         return PDMDEV_SET_ERROR(pDevIns, rc,
                                 N_("Configuration error: Failed to query boolean value \"IOAPIC\""));
 
-    Log(("PCI: fUseIoApic=%RTbool fR0Enabled=%RTbool fRCEnabled=%RTbool\n", fUseIoApic,  pDevIns->fR0Enabled, pDevIns->fRCEnabled));
+    /** @cfgm{/Devices/pci/0/Config/MsiSupported, bool, true}
+     * Whether devices on the bus may offer MSI and MSI-X (needs the I/O APIC).
+     * The ICH9 bus always lets them; on this one they used to fall back to their
+     * shared, level triggered INTx# pin, which costs an EOI exit per interrupt
+     * and keeps NVMe to a single completion interrupt. */
+    bool fMsiSupported;
+    rc = pHlp->pfnCFGMQueryBoolDef(pCfg, "MsiSupported", &fMsiSupported, true);
+    if (RT_FAILURE(rc))
+        return PDMDEV_SET_ERROR(pDevIns, rc,
+                                N_("Configuration error: Failed to query boolean value \"MsiSupported\""));
+
+    LogRel(("PCI: fUseIoApic=%RTbool MSI=%RTbool fR0Enabled=%RTbool fRCEnabled=%RTbool\n", fUseIoApic,
+            fMsiSupported && fUseIoApic, pDevIns->fR0Enabled, pDevIns->fRCEnabled));
 
     /*
      * Init data and register the PCI bus.
@@ -1324,7 +1352,12 @@ static DECLCALLBACK(int)   pciR3Construct(PPDMDEVINS pDevIns, int iInstance, PCF
     PDMPCIBUSREGCC PciBusReg;
     PciBusReg.u32Version                 = PDM_PCIBUSREGCC_VERSION;
     PciBusReg.pfnRegisterR3              = devpciR3CommonRegisterDevice;
+#ifdef VBOX_WITH_MSI_DEVICES
+    PciBusReg.pfnRegisterMsiR3           = fMsiSupported && fUseIoApic ? devpciR3CommonRegisterMsi : NULL;
+#else
     PciBusReg.pfnRegisterMsiR3           = NULL;
+    RT_NOREF(fMsiSupported);
+#endif
     PciBusReg.pfnIORegionRegisterR3      = devpciR3CommonIORegionRegister;
     PciBusReg.pfnInterceptConfigAccesses = devpciR3CommonInterceptConfigAccesses;
     PciBusReg.pfnConfigRead              = devpciR3CommonConfigRead;
