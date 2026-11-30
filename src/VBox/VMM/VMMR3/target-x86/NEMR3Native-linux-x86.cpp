@@ -2981,9 +2981,12 @@ static VBOXSTRICTRC nemHCLnxHandleExit(PVMCC pVM, PVMCPUCC pVCpu, struct kvm_run
             AssertFailed();
             break;
         case KVM_EXIT_IOAPIC_EOI:
+            STAM_REL_COUNTER_INC(&pVCpu->nem.s.StatExitIoApicEoi);
+            pVCpu->nem.s.uLastIoApicEoiVector = pRun->eoi.vector;
             PDMIoApicBroadcastEoi(pVCpu->CTX_SUFF(pVM), pRun->eoi.vector);
             return VINF_SUCCESS;
         case KVM_EXIT_HYPERV:
+            STAM_REL_COUNTER_INC(&pVCpu->nem.s.StatExitHyperV);
             /* Only with the Hyper-V interface of KVM: SynIC MSR writes (for a VMBus we don't
                have) and hypercalls KVM leaves to user space (we offer none of them). */
             switch (pRun->hyperv.type)
