@@ -96,6 +96,11 @@ the BIOS with the network boot ROM banner on the screen. A write to the RAM copy
 the page twice, so the iPXE ROM overwrote itself during start-up. The bug is in code that every host uses; it was seen on
 KVM. Windows and Fedora now come back from repeated restores and resets.
 
+**Guests could write to their ROMs** until `nem-linux-rom-readonly`: the KVM backend mapped ROMs as ordinary writable
+memory, so root in a guest could overwrite the video BIOS or ACPI table ROMs, and the change survived VM resets. ROMs are
+now mapped read-only, and writes go to the ROM write handler, which ignores them or puts them in the RAM copy of a shadowed
+ROM.
+
 Still open on a Linux host:
 
 * **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
