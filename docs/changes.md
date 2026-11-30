@@ -70,6 +70,8 @@ in this fork.
 | `bios-nvme-boot` | BIOS/NVMe: Boot from NVMe disks with the legacy PC BIOS | Planned for upstream ([storage page](storage.html#1-booting-from-nvme-with-the-bios-firmware)) |
 | `nvme-windows-no-cmb` | Main/NVMe: Leave the controller memory buffer out for Windows guests on BIOS | Planned for upstream ([storage page](storage.html#4-windows-guests-on-an-nvme-controller)) |
 | `nvme-cq-phase-tag` | The NVMe controller now keeps the phase tag of its completion queues as the NVMe spec says, instead of inverting the one it finds in guest memory (wrong when the guest did not zero the queue, as after a reset); also deasserts its interrupt pin on controller reset, and info nvme verbose shows the queues | Planned for upstream |
+| `pci-piix3-msi` | The default PIIX3 chipset lets devices use MSI and MSI-X (it only offered their shared interrupt pin): Windows on NVMe reads 15 to 40 times faster with 16 requests in parallel, and the pin based interrupt storms are gone | Planned for upstream ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset)) |
+| `nvme-windows-no-msix` | Windows guests on BIOS get the NVMe controller without MSI-X (their NVMe driver does not start with it), keeping plain MSI | Planned for upstream ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset)) |
 
 ## Networking
 

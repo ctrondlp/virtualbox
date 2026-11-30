@@ -139,3 +139,30 @@ What was not checked: Windows 11 guests, EFI firmware, other host systems, and r
 that already had an NVMe controller (it will not load, because the buffer size changed; that controller did not work
 before). The change in the VM configuration code was compiled, but the measured configuration was set through extra data
 (`VBoxInternal/Devices/nvme/0/Config/CtrlMemBufSize` = 0), which is what the code produces.
+
+## 5. Message signalled interrupts with the default chipset
+
+*Branches:* `pci-piix3-msi`, `nvme-windows-no-msix`
+
+The PCI bus of the PIIX3 chipset, the default for new VMs, did not support MSI. Every device that offers it (NVMe, AHCI,
+virtio, HD Audio) fell back to its shared, level triggered interrupt pin in a PIIX3 VM; only the ICH9 chipset let them
+use MSI. On that pin an NVMe controller has one interrupt for all its queues, each interrupt costs an extra exit for the
+end of interrupt, and the pin is what the Windows NVMe hangs on Linux hosts came from. The PIIX3 bus now lets devices use
+MSI and MSI-X too (with an I/O APIC; `VBoxInternal/Devices/pci/0/Config/MsiSupported` = 0 turns it off). A saved state
+from before keeps its PCI configuration without the capabilities, so such a guest carries on with the pin.
+
+The Windows NVMe driver does not start on a BIOS VM's NVMe controller when it also offers MSI-X: the table needs one more
+memory region, which runs into the same driver problem as the controller memory buffer above, and Windows stops with
+INACCESSIBLE_BOOT_DEVICE (this also happened with the ICH9 chipset). Plain MSI works, so for Windows guests on BIOS the
+NVMe controller now leaves out MSI-X as well as the buffer.
+
+| Windows 10 guest, system disk on NVMe, 4 KiB random reads, Linux host (KVM) | Pin interrupt | MSI |
+|---|---|---|
+| One request at a time | 11-12k per second | 13-19k per second |
+| 16 requests in parallel | 2.1-5.7k per second | **75-94k per second** |
+| End of interrupt exits during the test | about one per request | almost none |
+
+With the shared pin more parallel requests made the disk slower; with MSI it scales. Checked with Windows 10 (boot, VM
+resets, reboots from within Windows, save/restore, pause/resume) and Fedora 45 (boot, save/restore, resets). Not checked:
+other host systems, EFI firmware, older guests that may not handle MSI well (turn it off with the setting above).
+

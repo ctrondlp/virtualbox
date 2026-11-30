@@ -93,6 +93,9 @@ and Windows now comes back from resets and reboots in about 15 s.
 
 Still open on a Linux host:
 
+* **A VM reset after a saved state was restored** can stop the BIOS at the network boot ROM (iPXE) banner instead of
+  booting the disk (seen with Windows 10; a reset without a restore before it works). Being investigated; power the VM
+  off and on instead.
 * **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
   which waits for a CPU halted inside KVM that only that thread's timers would wake. Avoid it on Linux hosts for now.
 * VirtualBox's own Hyper-V emulation (and so the synthetic timer change for Hyper-V hosts) is not used on the KVM backend.
