@@ -1756,7 +1756,17 @@ VMMR3_INT_DECL(int)  NEMR3NotifyPhysRomRegisterLate(PVM pVM, RTGCPHYS GCPhys, RT
      *        registration, should we? */
     struct kvm_userspace_memory_region Region;
     Region.slot             = idSlot;
+#ifdef VBOX_VMM_TARGET_X86
+    /*
+     * Read-only, so guest writes exit to us and end up in PGM's ROM write handler,
+     * which ignores them or puts them in the RAM copy of a shadowed ROM as the
+     * page's current protection says.  A writable slot lets the guest change the
+     * ROM image itself, which then stays changed across VM resets.
+     */
+    Region.flags            = KVM_MEM_READONLY;
+#else
     Region.flags            = 0;
+#endif
     Region.guest_phys_addr  = GCPhys;
     Region.memory_size      = cb;
     Region.userspace_addr   = (uintptr_t)pvPages;
