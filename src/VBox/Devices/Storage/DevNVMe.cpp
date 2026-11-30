@@ -6837,8 +6837,6 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
  */
 static DECLCALLBACK(void) nvmeR3Info(PPDMDEVINS pDevIns, PCDBGFINFOHLP pHlp, const char *pszArgs)
 {
-    RT_NOREF(pszArgs);
-
     PNVME pThis = PDMDEVINS_2_DATA(pDevIns, PNVME);
 
     /* Show basic information. */
@@ -6854,6 +6852,49 @@ static DECLCALLBACK(void) nvmeR3Info(PPDMDEVINS pDevIns, PCDBGFINFOHLP pHlp, con
                     "none",
 #endif
                     pDevIns->fRCEnabled, pDevIns->fR0Enabled);
+
+    /* The interrupt vectors and queues in use, for "verbose". */
+    if (pszArgs && strstr(pszArgs, "verbose"))
+    {
+        pHlp->pfnPrintf(pHlp, "  state=%d activities=%u intr mask=%#x\n",
+                        pThis->enmState, pThis->cActivities, pThis->u32IntrMask);
+        for (unsigned i = 0; i < RT_ELEMENTS(pThis->aIntrVecs); i++)
+            if (pThis->aIntrVecs[i].cEvtsWaiting || pThis->aIntrVecs[i].fIntrDisabled)
+                pHlp->pfnPrintf(pHlp, "  vector %2u: events waiting %d%s\n", i, pThis->aIntrVecs[i].cEvtsWaiting,
+                                pThis->aIntrVecs[i].fIntrDisabled ? ", masked" : "");
+        for (unsigned i = 0; i < pThis->cQueuesCompMax; i++)
+        {
+            NVMEQUEUECOMP const *pQueue = &pThis->aQueuesComp[i];
+            if (pQueue->Hdr.enmState != NVMEQUEUESTATE_DEALLOCATED || i == NVME_ADM_QUEUE_ID)
+                pHlp->pfnPrintf(pHlp, "  CQ %2u: entries %u head %u tail %u vector %u%s, %u SQs, %u waiters\n",
+                                i, pQueue->Hdr.cEntries, pQueue->Hdr.idxHead, pQueue->Hdr.idxTail, pQueue->u32IntrVec,
+                                pQueue->fIntrEnabled ? "" : " (interrupts off)", pQueue->cSubmQueuesRef, pQueue->cWaiters);
+            if (   strstr(pszArgs, "entries")
+                && pQueue->Hdr.cEntries
+                && pQueue->Hdr.GCPhysBase != NIL_RTGCPHYS)
+            {
+                pHlp->pfnPrintf(pHlp, "         at %RGp:", pQueue->Hdr.GCPhysBase);
+                for (uint32_t off = 0; off < 8; off++)
+                {
+                    uint32_t const idx = (pQueue->Hdr.idxHead + pQueue->Hdr.cEntries - 2 + off) % pQueue->Hdr.cEntries;
+                    NVMECQENT Ce;
+                    RT_ZERO(Ce);
+                    PDMDevHlpPCIPhysRead(pDevIns, pQueue->Hdr.GCPhysBase + idx * pQueue->Hdr.cbEntry, &Ce, sizeof(Ce));
+                    pHlp->pfnPrintf(pHlp, " [%u] cid %#x sq %u p%u", idx, Ce.u16Cid, Ce.u16SqId,
+                                    RT_BOOL(Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG));
+                }
+                pHlp->pfnPrintf(pHlp, "\n");
+            }
+        }
+        for (unsigned i = 0; i < pThis->cQueuesSubmMax; i++)
+        {
+            NVMEQUEUESUBM const *pQueue = &pThis->aQueuesSubm[i];
+            if (pQueue->Hdr.enmState != NVMEQUEUESTATE_DEALLOCATED || i == NVME_ADM_QUEUE_ID)
+                pHlp->pfnPrintf(pHlp, "  SQ %2u: entries %u head %u tail %u CQ %u, %u active\n",
+                                i, pQueue->Hdr.cEntries, pQueue->Hdr.idxHead, pQueue->Hdr.idxTail,
+                                pQueue->u16CompletionQueueId, pQueue->cReqsActive);
+        }
+    }
 }
 
 
