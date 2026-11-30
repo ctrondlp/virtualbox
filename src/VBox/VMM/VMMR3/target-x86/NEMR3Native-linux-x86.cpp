@@ -1312,6 +1312,7 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
         /* No flag - this is updated unconditionally. */
         KvmEvents.nmi.masked = CPUMAreInterruptsInhibitedByNmi(&pVCpu->cpum.GstCtx);
 
+        int idxExtInt = -1; /* External interrupt to queue with KVM_INTERRUPT. */
         if (TRPMHasTrap(pVCpu))
         {
             TRPMEVENT enmType = TRPM_32BIT_HACK;
@@ -1319,7 +1320,20 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
             TRPMQueryTrap(pVCpu, &bTrapNo, &enmType);
             Log(("nemHCLnxExportState: Pending trap: bTrapNo=%#x enmType=%d\n", bTrapNo, enmType));
             if (   enmType == TRPM_HARDWARE_INT
-                || enmType == TRPM_SOFTWARE_INT)
+                && pVM->nem.s.fKvmApic)
+            {
+                /*
+                 * With the in-kernel APIC, KVM decides whether a vCPU is halted.
+                 * An event given as already injected (KVM_SET_VCPU_EVENTS) doesn't
+                 * wake a halted one: it stayed pending forever, and the PIC kept
+                 * the interrupt in service.  KVM_INTERRUPT does wake it.
+                 */
+                idxExtInt = bTrapNo;
+                TRPMResetTrap(pVCpu);
+                STAM_REL_COUNTER_INC(&pVCpu->nem.s.StatExportPendingInterrupt);
+            }
+            else if (   enmType == TRPM_HARDWARE_INT
+                     || enmType == TRPM_SOFTWARE_INT)
             {
                 KvmEvents.interrupt.soft     = enmType == TRPM_SOFTWARE_INT;
                 KvmEvents.interrupt.nr       = bTrapNo;
@@ -1333,6 +1347,15 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
 
         int rcLnx = ioctl(pVCpu->nem.s.fdVCpu, KVM_SET_VCPU_EVENTS, &KvmEvents);
         AssertLogRelMsgReturn(rcLnx == 0, ("rcLnx=%d errno=%d\n", rcLnx, errno), VERR_NEM_IPE_3);
+
+        if (idxExtInt >= 0)
+        {
+            struct kvm_interrupt Irq;
+            Irq.irq = idxExtInt;
+            rcLnx = ioctl(pVCpu->nem.s.fdVCpu, KVM_INTERRUPT, &Irq);
+            AssertLogRelMsgReturn(rcLnx == 0, ("NEM: KVM_INTERRUPT(%#x) failed: rcLnx=%d errno=%d\n", idxExtInt, rcLnx, errno),
+                                  VERR_NEM_IPE_3);
+        }
     }
 
     if (   (fExtrn & CPUMCTX_EXTRN_HWVIRT)
