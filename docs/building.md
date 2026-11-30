@@ -95,8 +95,9 @@ Still open on a Linux host:
 
 * **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
   which waits for a CPU halted inside KVM that only that thread's timers would wake. Avoid it on Linux hosts for now.
-* Hyper-V enlightenments (and so the synthetic timers) are turned off for guests on the KVM backend, so that change cannot
-  be used there.
+* VirtualBox's own Hyper-V emulation (and so the synthetic timer change for Hyper-V hosts) is not used on the KVM backend.
+  Since `nem-linux-kvm-hyperv` Windows guests get the Hyper-V interface that KVM implements instead (see the
+  [speed page](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again)).
 
 ## Other limits of an unofficial build
 
