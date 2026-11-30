@@ -4591,13 +4591,22 @@ int Console::i_configStorageCtrls(ComPtr<IMachine> pMachine, BusAssignmentManage
                  * and the controller memory buffer.  The legacy BIOS needs the former
                  * to boot from NVMe, and nothing needs the latter, so leave the buffer
                  * out for Windows guests on BIOS firmware.
+                 *
+                 * The same goes for the MSI-X table BAR, once the PCI bus offers MSI-X
+                 * (the ICH9 bus, and the PIIX3 bus since it does MSI): the driver then
+                 * leaves the controller off and Windows can't find its boot disk.  It
+                 * is happy with plain MSI, which is all it needs: a single edge
+                 * triggered message instead of the shared level triggered pin.
                  */
                 if (pBiosCfg)
                 {
                     Bstr bstrOsTypeId;
                     hrc = pMachine->COMGETTER(OSTypeId)(bstrOsTypeId.asOutParam());     H();
                     if (bstrOsTypeId.startsWith(GUEST_OS_ID_STR_PARTIAL("Windows")))
+                    {
                         InsertConfigInteger(pCfg, "CtrlMemBufSize", 0);
+                        InsertConfigInteger(pCfg, "MsiXSupported", 0);
+                    }
                 }
 
                 /* Attach the status driver */
