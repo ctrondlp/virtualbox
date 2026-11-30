@@ -1233,6 +1233,31 @@ DECLCALLBACK(void) apicR3KvmReset(PPDMDEVINS pDevIns)
         }
     }
     VMCC_FOR_EACH_VMCPU_END(pVM);
+
+    /*
+     * Forget the I/O APIC routes of the previous boot.  apicR3KvmIoApicRteChanged
+     * only acts when a pin's route changes, and the guest routing a pin the same
+     * way again after a reset is no change: the logical APIC IDs (cleared above)
+     * were then never cached again, the lowest priority round robin in
+     * apicR3KvmBusDeliver didn't apply, and KVM sent all interrupts of a pin to
+     * one vCPU.  Windows booting from NVMe after a reset or reboot hung that way,
+     * as it did on every boot before the round robin.  Also stops KVM from
+     * requesting EOI exits for the old vectors.
+     */
+    PKVMAPIC pKvmApic = VM_TO_KVMAPIC(pVM);
+    if (pKvmApic->pMsiRoutes)
+    {
+        for (uint32_t i = 0; i < pKvmApic->pMsiRoutes->nr; i++)
+        {
+            pKvmApic->pMsiRoutes->entries[i].u.msi.address_lo = 0;
+            pKvmApic->pMsiRoutes->entries[i].u.msi.address_hi = 0;
+            pKvmApic->pMsiRoutes->entries[i].u.msi.data       = 0;
+        }
+        int rcLnx = ioctl(pKvmApic->iFdVm, KVM_SET_GSI_ROUTING, pKvmApic->pMsiRoutes);
+        if (rcLnx == -1)
+            LogRel(("APIC/KVM: Failed to clear the I/O APIC routes during reset (errno=%d)\n", errno));
+    }
+    ASMAtomicWriteU32(&pKvmApic->uLowPrioNext, 0);
 }
 
 
