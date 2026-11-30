@@ -61,7 +61,9 @@
 *   Defined Constants And Macros                                                                                                 *
 *********************************************************************************************************************************/
 /** The current saved state version. */
-#define NVME_SAVED_STATE_VERSION                     3
+#define NVME_SAVED_STATE_VERSION                     4
+/** The saved state version before the completion queues kept their phase tag. */
+#define NVME_SAVED_STATE_VERSION_PRE_PHASE_TAG       3
 /** The saved state version before the NVMEIOREQ::cbPrp field was made 64-bit. */
 #define NVME_SAVED_STATE_VERSION_PRE_PRP_SIZE_64BIT  2
 /** The saved state version before the controller memory buffer feature was introduced. */
@@ -1652,8 +1654,12 @@ typedef struct NVMEQUEUECOMP
     /** Flag whther the completion queue is overloaded and any associated submission queue
      * should stop processing requests. */
     volatile bool                   fOverloaded;
-    /** Alignment. */
-    bool                            afAlignment[2];
+    /** The phase tag of the entries posted in the current pass through the queue:
+     * 1 after creation, inverted on each wrap around. */
+    bool                            fPhaseTag;
+    /** Set if fPhaseTag must be taken from the entry at the tail first (states
+     * saved before the phase tag was kept). */
+    bool                            fPhaseTagFromMem;
     /** Interrupt vector used for this queue. */
     uint32_t                        u32IntrVec;
     /** Number of submission queues assigned to this completion queue. */
@@ -3565,21 +3571,34 @@ static int nvmeR3CompQueueEntryPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pTh
     Assert(pQueueComp->u32IntrVec == 0 || nvmeIsMSIEnabled(pDevIns->apPciDevs[0]));
     AssertReturn(GCPhysCe != NVME_QUEUE_IS_FULL_RTGCPHYS, VERR_INTERNAL_ERROR);
 
-    /* Reading the completion entry is unfortunately necessary due to the phase tag inversion... */
-    nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
+    /*
+     * The phase tag is kept by the controller: 1 in the first pass through a new
+     * queue, inverted each time the queue wraps around.  (It used to be the
+     * inverse of the entry found in guest memory, which is only right if the
+     * guest zeroed the queue: after a reset or reboot Windows could get a queue
+     * on top of stale entries, never see the completion and hang.)
+     */
+    if (RT_UNLIKELY(pQueueComp->fPhaseTagFromMem))
+    {
+        /* Saved state from before: continue the way it would have done. */
+        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
+        pQueueComp->fPhaseTag        = !(Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG);
+        pQueueComp->fPhaseTagFromMem = false;
+    }
 
-    bool fPhaseTag = RT_BOOL(Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG);
     Ce.u32CmdSpecific = u32CmdSpecific;
+    Ce.u32Rsvd        = 0;
     Ce.u16SqHead      = (uint16_t)ASMAtomicReadU32(&pQueueSubm->Hdr.idxHead);
     Ce.u16SqId        = pQueueSubm->Hdr.u16Id;
     Ce.u16Cid         = u16Cid;
-    Ce.u16StsPh       = fPhaseTag ? 0 : NVME_CQ_ENTRY_PHASE_TAG;
+    Ce.u16StsPh       = pQueueComp->fPhaseTag ? NVME_CQ_ENTRY_PHASE_TAG : 0;
     Ce.u16StsPh      |= fMore ? NVME_CQ_ENTRY_MORE : 0;
     Ce.u16StsPh      |= fDnr  ? NVME_CQ_ENTRY_DNR  : 0;
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SCT_SET(u8Sct);
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SC_SET(u8Sc);
 
-    nvmeQueueProducerAdvance(&pQueueComp->Hdr);
+    if (nvmeQueueProducerAdvance(&pQueueComp->Hdr))
+        pQueueComp->fPhaseTag = !pQueueComp->fPhaseTag;
 
     /* Write back. */
     int rc = nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
@@ -4451,6 +4470,8 @@ static int nvmeR3CmdAdminProcessCqCreate(PPDMDEVINS pDevIns, PNVME pThis, PNVMEC
     pIoQueueComp->u32IntrVec           = u32IntrVec;
     pIoQueueComp->cSubmQueuesRef       = 0;
     pIoQueueComp->fOverloaded          = false;
+    pIoQueueComp->fPhaseTag            = true;
+    pIoQueueComp->fPhaseTagFromMem     = false;
     RTListInit(&pIoQueueCompR3->LstCompletionsWaiting);
 
     ASMAtomicWriteU32((volatile uint32_t *)&pIoQueueComp->Hdr.enmState, NVMEQUEUESTATE_ALLOCATED);
@@ -6020,6 +6041,8 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
         pNvmeQueue->Hdr.enmType    = NVMEQUEUETYPE_INVALID;
         pNvmeQueue->cSubmQueuesRef = 0;
         pNvmeQueue->cWaiters       = 0;
+        pNvmeQueue->fPhaseTag      = true;
+        pNvmeQueue->fPhaseTagFromMem = false;
         pNvmeQueueR3->hMtx         = NIL_RTSEMFASTMUTEX;
     }
 
@@ -6031,6 +6054,8 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
 
     pThis->aQueuesComp[NVME_ADM_QUEUE_ID].Hdr.idxHead = 0;
     pThis->aQueuesComp[NVME_ADM_QUEUE_ID].Hdr.idxTail = 0;
+    pThis->aQueuesComp[NVME_ADM_QUEUE_ID].fPhaseTag   = true;
+    pThis->aQueuesComp[NVME_ADM_QUEUE_ID].fPhaseTagFromMem = false;
 
     ASMAtomicCmpXchgSize(&pThis->enmState, NVMESTATE_INIT, NVMESTATE_RESETTING, fRcXchg);
     Assert(fRcXchg || pThis->enmState == NVMESTATE_INIT);
@@ -6451,6 +6476,7 @@ static DECLCALLBACK(int) nvmeR3SaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
         pHlp->pfnSSMPutU32(pSSM, pQueueComp->u32IntrVec);
         pHlp->pfnSSMPutU32(pSSM, pQueueComp->cSubmQueuesRef);
         pHlp->pfnSSMPutU32(pSSM, pQueueComp->cWaiters);
+        pHlp->pfnSSMPutU8(pSSM, pQueueComp->fPhaseTagFromMem ? 2 : pQueueComp->fPhaseTag); /* 2: not known yet */
         if (pQueueComp->cWaiters)
             rc = nvmeR3SaveCompQueueWaiters(pHlp, pSSM, &pThisCC->aQueuesComp[i]);
         AssertRCReturn(rc, rc);
@@ -6725,6 +6751,22 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
                                   ("%u, max %u\n", pQueueComp->cWaiters, pThis->cCompQueuesWaitersMax),
                                   VERR_INTERNAL_ERROR_4);
 
+            /* The phase tag; older states took it from the entry in guest memory. */
+            pQueueComp->fPhaseTag        = true;
+            pQueueComp->fPhaseTagFromMem = true;
+            if (uVersion > NVME_SAVED_STATE_VERSION_PRE_PHASE_TAG)
+            {
+                uint8_t bPhaseTag = 2;
+                rc = pHlp->pfnSSMGetU8(pSSM, &bPhaseTag);
+                AssertRCReturn(rc, rc);
+                AssertLogRelMsgReturn(bPhaseTag <= 2, ("%u\n", bPhaseTag), VERR_SSM_DATA_UNIT_FORMAT_CHANGED);
+                if (bPhaseTag != 2)
+                {
+                    pQueueComp->fPhaseTag        = bPhaseTag != 0;
+                    pQueueComp->fPhaseTagFromMem = false;
+                }
+            }
+
             /** @todo Clear all previous waiting completions. */
             RTListInit(&pQueueCompR3->LstCompletionsWaiting);
 
@@ -6866,8 +6908,9 @@ static DECLCALLBACK(void) nvmeR3Info(PPDMDEVINS pDevIns, PCDBGFINFOHLP pHlp, con
         {
             NVMEQUEUECOMP const *pQueue = &pThis->aQueuesComp[i];
             if (pQueue->Hdr.enmState != NVMEQUEUESTATE_DEALLOCATED || i == NVME_ADM_QUEUE_ID)
-                pHlp->pfnPrintf(pHlp, "  CQ %2u: entries %u head %u tail %u vector %u%s, %u SQs, %u waiters\n",
-                                i, pQueue->Hdr.cEntries, pQueue->Hdr.idxHead, pQueue->Hdr.idxTail, pQueue->u32IntrVec,
+                pHlp->pfnPrintf(pHlp, "  CQ %2u: entries %u head %u tail %u phase %u%s vector %u%s, %u SQs, %u waiters\n",
+                                i, pQueue->Hdr.cEntries, pQueue->Hdr.idxHead, pQueue->Hdr.idxTail, pQueue->fPhaseTag,
+                                pQueue->fPhaseTagFromMem ? " (from memory)" : "", pQueue->u32IntrVec,
                                 pQueue->fIntrEnabled ? "" : " (interrupts off)", pQueue->cSubmQueuesRef, pQueue->cWaiters);
             if (   strstr(pszArgs, "entries")
                 && pQueue->Hdr.cEntries
