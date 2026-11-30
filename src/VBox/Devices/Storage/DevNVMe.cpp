@@ -5955,6 +5955,16 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
     }
 
     /*
+     * Deassert the pin based interrupt: the events it signalled are gone now.  If
+     * it was asserted when the VM (or the guest) reset the controller, nothing
+     * would deassert it any more, and once the guest unmasks it (Windows uses
+     * INTx with this controller) it would interrupt forever with nothing to
+     * acknowledge, hanging Windows on its next boot.  (With MSI(-X) a low level
+     * is ignored, and the PCI config space may not be reset yet on VM reset.)
+     */
+    nvmeIntrUpdate(pDevIns, 0 /*u32IntrVec*/, false /*fSet*/);
+
+    /*
      * Init queue states, except for the admin queues which are treated differently.
      */
     for (unsigned i = 1; i < pThis->cQueuesSubmMax; i++)
