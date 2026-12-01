@@ -672,6 +672,9 @@ static void nemR3LnxHvRearmSTimers(PVM pVM)
 static void nemR3LnxHvReset(PVM pVM);
 static void nemR3LnxResetKvmPv(PVM pVM)
 {
+    /* A deadline loaded from a saved state must not survive a reset before the resume. */
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded = 0;
     if (pVM->nem.s.fKvmStealTime)
         for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
             nemR3LnxMsrSetOne(pVM->apCpusR3[idCpu], MSR_KVM_STEAL_TIME, 0);
@@ -745,8 +748,10 @@ static DECLCALLBACK(int) nemR3LnxSaveExec(PVM pVM, PSSMHANDLE pSSM)
     SSMR3PutBool(pSSM, pVM->nem.s.fTscDeadline);
     for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
     {
-        uint64_t uTscDeadline = 0;
-        if (pVM->nem.s.fTscDeadline)
+        /* A loaded deadline not yet given to KVM (not resumed since the load)
+           is the current one; KVM has none then. */
+        uint64_t uTscDeadline = pVM->apCpusR3[idCpu]->nem.s.uTscDeadlineLoaded;
+        if (pVM->nem.s.fTscDeadline && !uTscDeadline)
         {
             int rc = nemR3LnxMsrQueryOne(pVM->apCpusR3[idCpu], MSR_IA32_TSC_DEADLINE, &uTscDeadline);
             AssertRCReturn(rc, rc);
