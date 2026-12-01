@@ -101,8 +101,16 @@ memory, so root in a guest could overwrite the video BIOS or ACPI table ROMs, an
 now mapped read-only, and writes go to the ROM write handler, which ignores them or puts them in the RAM copy of a shadowed
 ROM.
 
+**Network boot** needed `nem-linux-halted-extint`: every BIOS VM booting from the network stopped at iPXE's "Press
+Ctrl-B" prompt, also with unmodified VirtualBox. A timer interrupt delivered through VirtualBox's emulation was handed to
+KVM in a way that does not wake a halted CPU, so no further interrupts came. A VM now gets its address by DHCP, loads a
+boot program over TFTP and runs it.
+
 Still open on a Linux host:
 
+* **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:
+  the iPXE boot ROM returns without preserving a register the BIOS relies on. Fixing it needs a rebuilt BIOS image.
+  Power the VM off and boot from another device.
 * **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
   which waits for a CPU halted inside KVM that only that thread's timers would wake. Avoid it on Linux hosts for now.
 * VirtualBox's own Hyper-V emulation (and so the synthetic timer change for Hyper-V hosts) is not used on the KVM backend.

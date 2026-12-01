@@ -63,6 +63,7 @@ in this fork.
 | `nem-linux-reset-apic-routes` | Linux hosts (KVM): the same storm came back after a VM reset or a reboot from within Windows, because the routes of the previous boot were kept and the CPUs were never picked in turn again; the routes are now cleared on reset | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `pgm-rom-write-offset` | A write to the RAM copy of a shadowed ROM added the offset into the page twice: after a saved state was restored, the next VM reset left the BIOS halted at the network boot ROM banner, the iPXE ROM having overwritten itself | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-rom-readonly` | Linux hosts (KVM): guests could overwrite their own ROMs (video BIOS, ACPI tables) and the change survived resets; ROMs are now mapped read-only so writes reach the ROM write handler | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-halted-extint` | Linux hosts (KVM): network booting a BIOS VM hung at the iPXE prompt, also with unmodified VirtualBox, because an interrupt given to KVM as already injected does not wake a halted vCPU; it is now queued with KVM_INTERRUPT | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-exit-stats` | Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind) | local for now |
 
 ## Storage and boot
