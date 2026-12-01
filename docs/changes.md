@@ -67,6 +67,7 @@ in this fork.
 | `pgm-nem-no-balloon` | Memory ballooning is refused when guest memory is plain host memory (KVM, NEM): it was accepted, and deflating the balloon ended in a guru meditation | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-tsc-query-nowait` | Linux hosts (KVM): reading the CPU clock of another running vCPU waited until that one left KVM, so debugvm info clocks took seconds and could hang the VM; the calling thread now uses its own | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-ssm-load-done` | Linux hosts (KVM): a state saved by an earlier build did not resume (only the first CPU was started again) since the nem-lnx unit got load callbacks; the load-done work is now a unit of its own | local for now ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-tsc-deadline-state` | NEM/linux saved states with the TSC deadline timer: they failed to load on AMD hosts (CPU check), and saving a restored VM before resuming it lost the pending timer. Found by code review | local for now ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-exit-stats` | Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind) | local for now |
 
 ## Storage and boot
