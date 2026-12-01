@@ -116,13 +116,15 @@ needs a change in the guest: Fedora's SELinux policy stops `VBoxService` from st
 it works. Not tried: clipboard, drag and drop and display resizing (they need a desktop session), Windows Guest
 Additions.
 
+**`VBoxManage debugvm <vm> info clocks`** could hang a running VM, or took seconds: it read each virtual CPU's clock
+from one thread, which waited for a CPU halted inside KVM to wake up. With `nem-linux-tsc-query-nowait` it takes as long
+as any other `debugvm info` command.
+
 Still open on a Linux host:
 
 * **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:
   the iPXE boot ROM returns without preserving a register the BIOS relies on. Fixing it needs a rebuilt BIOS image.
   Power the VM off and boot from another device.
-* **`VBoxManage debugvm <vm> info clocks`** can hang a running VM: it reads the TSC of every virtual CPU from one thread,
-  which waits for a CPU halted inside KVM that only that thread's timers would wake. Avoid it on Linux hosts for now.
 * VirtualBox's own Hyper-V emulation (and so the synthetic timer change for Hyper-V hosts) is not used on the KVM backend.
   Since `nem-linux-kvm-hyperv` Windows guests get the Hyper-V interface that KVM implements instead (see the
   [speed page](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again)).
