@@ -2061,14 +2061,21 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
             uint8_t   bTrapNo = 0;
             TRPMQueryTrap(pVCpu, &bTrapNo, &enmType);
             Log(("nemHCLnxExportState: Pending trap: bTrapNo=%#x enmType=%d\n", bTrapNo, enmType));
+            struct kvm_mp_state MpState = {0};
             if (   enmType == TRPM_HARDWARE_INT
-                && pVM->nem.s.fKvmApic)
+                && pVM->nem.s.fKvmApic
+                && ioctl(pVCpu->nem.s.fdVCpu, KVM_GET_MP_STATE, &MpState) == 0
+                && MpState.mp_state == KVM_MP_STATE_HALTED)
             {
                 /*
                  * With the in-kernel APIC, KVM decides whether a vCPU is halted.
                  * An event given as already injected (KVM_SET_VCPU_EVENTS) doesn't
                  * wake a halted one: it stayed pending forever, and the PIC kept
                  * the interrupt in service.  KVM_INTERRUPT does wake it.
+                 *
+                 * Only for a halted vCPU: otherwise the event may be one KVM was
+                 * already delivering and we imported (from the local APIC too),
+                 * which must go back as it was.
                  */
                 idxExtInt = bTrapNo;
                 TRPMResetTrap(pVCpu);
@@ -2095,8 +2102,8 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
             struct kvm_interrupt Irq;
             Irq.irq = idxExtInt;
             rcLnx = ioctl(pVCpu->nem.s.fdVCpu, KVM_INTERRUPT, &Irq);
-            AssertLogRelMsgReturn(rcLnx == 0, ("NEM: KVM_INTERRUPT(%#x) failed: rcLnx=%d errno=%d\n", idxExtInt, rcLnx, errno),
-                                  VERR_NEM_IPE_3);
+            if (rcLnx != 0) /* -EEXIST: one is queued already.  Not worth stopping the VM over. */
+                LogRelMax(16, ("NEM: KVM_INTERRUPT(%#x) on vCPU %u failed: errno=%d\n", idxExtInt, pVCpu->idCpu, errno));
         }
     }
 
