@@ -1405,7 +1405,8 @@ VMM_INT_DECL(int) NEMHCQueryCpuTick(PVMCPUCC pVCpu, uint64_t *pcTicks, uint32_t 
     PVMCPUCC const pVCpuMe = VMMGetCpu(pVM);
     if (   pVCpuMe
         && pVCpuMe != pVCpu
-        && VMR3GetState(pVM) == VMSTATE_RUNNING)
+        && (   VMR3GetState(pVM) == VMSTATE_RUNNING
+            || VMR3GetState(pVM) == VMSTATE_RUNNING_LS)) /* live save, teleporting */
         pVCpu = pVCpuMe;
 
 #if 0
