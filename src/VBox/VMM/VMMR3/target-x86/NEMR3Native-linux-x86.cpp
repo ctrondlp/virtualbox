@@ -32,6 +32,8 @@
 #define LOG_GROUP LOG_GROUP_NEM
 #define VMCPU_INCL_CPUM_GST_CTX
 #include <VBox/vmm/nem.h>
+#include <VBox/vmm/vmm.h>
+#include <VBox/vmm/vmapi.h>
 #include <VBox/vmm/iem.h>
 #include <VBox/vmm/em.h>
 #include <VBox/vmm/pdmapic.h>
@@ -2135,6 +2137,20 @@ static int nemHCLnxExportState(PVM pVM, PVMCPU pVCpu, PCPUMCTX pCtx, struct kvm_
 VMM_INT_DECL(int) NEMHCQueryCpuTick(PVMCPUCC pVCpu, uint64_t *pcTicks, uint32_t *puAux)
 {
     STAM_REL_COUNTER_INC(&pVCpu->nem.s.StatQueryCpuTick);
+
+    /*
+     * While the VM runs, another vCPU is usually inside KVM_RUN, and an ioctl on
+     * its file descriptor waits until it leaves: for a halted one until its next
+     * interrupt, which may be long, or never if that interrupt depends on this
+     * thread ('info clocks' could hang the VM).  The vCPUs' TSCs are kept in
+     * step, so use the calling EMT's own instead.
+     */
+    PVMCC const    pVM    = pVCpu->CTX_SUFF(pVM);
+    PVMCPUCC const pVCpuMe = VMMGetCpu(pVM);
+    if (   pVCpuMe
+        && pVCpuMe != pVCpu
+        && VMR3GetState(pVM) == VMSTATE_RUNNING)
+        pVCpu = pVCpuMe;
 
 #if 0
     struct kvm_clock_data Clk;
