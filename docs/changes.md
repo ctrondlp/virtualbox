@@ -64,6 +64,7 @@ in this fork.
 | `pgm-rom-write-offset` | A write to the RAM copy of a shadowed ROM added the offset into the page twice: after a saved state was restored, the next VM reset left the BIOS halted at the network boot ROM banner, the iPXE ROM having overwritten itself | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-rom-readonly` | Linux hosts (KVM): guests could overwrite their own ROMs (video BIOS, ACPI tables) and the change survived resets; ROMs are now mapped read-only so writes reach the ROM write handler | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-halted-extint` | Linux hosts (KVM): network booting a BIOS VM hung at the iPXE prompt, also with unmodified VirtualBox, because an interrupt given to KVM as already injected does not wake a halted vCPU; it is now queued with KVM_INTERRUPT | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `pgm-nem-no-balloon` | Memory ballooning is refused when guest memory is plain host memory (KVM, NEM): it was accepted, and deflating the balloon ended in a guru meditation | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-exit-stats` | Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind) | local for now |
 
 ## Storage and boot

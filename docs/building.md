@@ -106,6 +106,16 @@ Ctrl-B" prompt, also with unmodified VirtualBox. A timer interrupt delivered thr
 KVM in a way that does not wake a halted CPU, so no further interrupts came. A VM now gets its address by DHCP, loads a
 boot program over TFTP and runs it.
 
+**Memory ballooning** is not available when VirtualBox runs on KVM. Without `pgm-nem-no-balloon` the request was
+accepted anyway, and deflating the balloon ended in a guru meditation; it is now refused and the guest keeps its memory.
+
+**Linux Guest Additions** were tried with a Fedora 45 guest and Fedora's own `virtualbox-guest-additions` 7.2.22: version
+and IP address reach the host, shared folders work in both directions (200 MB written in about 2 s and read in 1.6 s),
+the clock agrees with the host after a restore, and the ACPI power button shuts the guest down. `VBoxManage guestcontrol`
+needs a change in the guest: Fedora's SELinux policy stops `VBoxService` from starting programs; with SELinux permissive
+it works. Not tried: clipboard, drag and drop and display resizing (they need a desktop session), Windows Guest
+Additions.
+
 Still open on a Linux host:
 
 * **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:
