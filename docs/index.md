@@ -1,7 +1,7 @@
 ---
 layout: default
-title: "A faster VirtualBox fork with Vulkan and macOS guests"
-description: "VirtualBox fork: faster on Windows hosts running Hyper-V, Vulkan for Linux guests through virtio-gpu, SteamOS in a virtual machine and macOS guests"
+title: "A faster VirtualBox fork with Linux KVM host fixes, Vulkan and macOS guests"
+description: "VirtualBox fork: faster on Windows hosts running Hyper-V and on Linux hosts running on KVM, Vulkan for Linux guests through virtio-gpu, SteamOS in a virtual machine and macOS guests"
 image: /assets/img/steamos-tf2.jpg
 ---
 
@@ -11,14 +11,16 @@ This is a fork of VirtualBox (Oracle's open source repository) with these kinds 
 
 1. **Speed.** VirtualBox on a Windows host that runs it on top of Hyper-V (the "NEM" path, which is what you get when
    Hyper-V, WSL2 or Windows Sandbox is on) was slow in specific, measurable ways. Most of the changes below fix that.
-2. **A virtio-gpu device.** Linux guests get Vulkan on the host's graphics card, so a guest can run an LLM or other
+2. **Linux hosts.** Without its kernel driver VirtualBox runs guests on KVM. There it had crashes and hangs, and was well
+   behind QEMU in places; see [Linux hosts](#linux-hosts-kvm).
+3. **A virtio-gpu device.** Linux guests get Vulkan on the host's graphics card, so a guest can run an LLM or other
    GPU compute on it.
-3. **macOS guests.** Support for macOS 10.14 to 26 guests on a PC, and a setting that cut a macOS Sequoia boot from
+4. **macOS guests.** Support for macOS 10.14 to 26 guests on a PC, and a setting that cut a macOS Sequoia boot from
    more than 200 seconds to about 40.
-4. **Guest CPU features:** newer instruction set extensions that guests could not see before.
-5. **Storage and networking.** The legacy PC BIOS can boot from an NVMe disk, running virtio-SCSI VMs can be saved and
+5. **Guest CPU features:** newer instruction set extensions that guests could not see before.
+6. **Storage and networking.** The legacy PC BIOS can boot from an NVMe disk, running virtio-SCSI VMs can be saved and
    restored again, and guest to host uploads through NAT are faster.
-6. **Correctness fixes** in the instruction emulator, the guest CPU model, the Hyper-V back end and the settings API,
+7. **Correctness fixes** in the instruction emulator, the guest CPU model, the Hyper-V back end and the settings API,
    found along the way.
 
 **Where the code is:** all of the work described here has landed on the
@@ -28,10 +30,11 @@ that were merged into it (they are not all published separately, but their commi
 as of the last sync, and `showcase` is `integration` plus this site.
 
 These changes are meant to go back into VirtualBox, see [Upstream](#upstream-we-want-these-changes-in-virtualbox).
-Everything on this site was measured on one machine, and the pages say how. Nothing here is endorsed by or affiliated
+The Windows-host results were measured on one machine and the Linux-host results on another, and the pages say how.
+Nothing here is endorsed by or affiliated
 with Oracle; VirtualBox is Oracle's trademark and the code stays under its original license.
 
-## Speed, the headline numbers
+## Speed on Windows hosts, the headline numbers
 
 All of these compare the same guest and the same host with the change off and on, on a Windows 11 host with 8 virtual
 CPUs per guest. "Ping-pong" is how many times per second two threads can wake each other up, which is dominated by the
@@ -56,6 +59,33 @@ cost of interrupts and halts. The details, the caveats and the things that did *
 
 A real check: the long-running Fedora 45 VM (15 virtual CPUs) felt "so much faster" in daily use after these changes.
 That is anecdotal, the numbers above are the measured part.
+
+## Linux hosts (KVM)
+
+An unofficial build without the VirtualBox kernel driver runs guests on the Linux kernel's KVM. Measured on a Fedora 45
+host (Core i7-10750H) with 4 virtual CPUs pinned to separate host cores; details and limits are on the
+[speed page](speed.html#13-linux-hosts-kvm-guests-no-longer-assume-every-cpu-bug).
+
+| Change | Guest | Result |
+|---|---|---|
+| [Hyper-V interface from KVM](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again) | Windows 10 | `QueryPerformanceCounter` **0.16M → 49M calls per second**, thread wake-ups 29-31k → **113-116k**, idle VM **44-51 → 13 %** of a host CPU |
+| [Message signalled interrupts](storage.html#5-message-signalled-interrupts-with-the-default-chipset) with the default chipset | Windows 10 on NVMe | 4 KiB random reads, 16 in parallel: **2.1-5.7k → 75-94k per second** |
+| [PV IPIs, steal time, PV TLB flush](speed.html#17-linux-hosts-kvm-pv-ipis-steal-time-and-pv-tlb-flush) | Linux | TLB shootdowns with busy host CPUs **2.9-5.9k → 56-59k per second** |
+| [The CPU's bug flags and speculation controls](speed.html#13-linux-hosts-kvm-guests-no-longer-assume-every-cpu-bug) | Linux | the same mitigations as the host, instead of every one of them |
+| [Guest RAM in huge pages](speed.html#14-linux-hosts-kvm-guest-ram-in-huge-pages) | Linux | random memory reads **158-162 → 110-113 ns**, as in QEMU/KVM |
+| [TSC-deadline timer](speed.html#16-linux-hosts-kvm-the-tsc-deadline-timer) | Linux | timers 54-56 → **50-51 µs** late (QEMU/KVM 51.5) |
+| [No guest heartbeat by default](speed.html#15-linux-guests-one-cpu-no-longer-ticks-1000-times-a-second) | Linux | one virtual CPU no longer takes about 1000 interrupts a second while idle |
+
+**Crashes and hangs fixed** (the [list of changes](changes.html) has each branch, and the [build page](building.html)
+explains them): restoring a saved state or resetting a busy VM; the Windows guest clock running at about 6 % of real time;
+Windows on an NVMe disk stopping in an interrupt storm, at first boot and again after a reset or reboot; a reset after a
+restore halting the BIOS; network boot stopping at the iPXE prompt; memory ballooning ending in a guru meditation;
+`debugvm info clocks` hanging a VM; and guests being able to overwrite their own ROMs. Several of these are in unmodified
+VirtualBox too. Vulkan through virtio-gpu also [works on Linux hosts](virtio-gpu.html#linux-hosts).
+
+**Still open or not tested:** a *failed* network boot leaves a BIOS VM spinning instead of trying the next boot device.
+Windows Guest Additions, Windows on EFI firmware, the manager window, and clipboard, drag and drop and display resizing
+have not been tested on a Linux host.
 
 ## The virtio-gpu device
 
@@ -186,6 +216,8 @@ internal networking and USB passthrough are not available (plain NAT works). The
 does not work and what differs.
 
 ## How these numbers were made
+
+This section is about the Windows-host numbers; the Linux-host set-up is described with each result.
 
 The guests ran under the development build without the VirtualBox kernel driver, which is how VirtualBox runs on this
 PC with Hyper-V on; the official Windows build uses the driver, so absolute numbers can differ there. Where the stock

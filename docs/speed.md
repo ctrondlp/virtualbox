@@ -291,7 +291,8 @@ Fedora 45 guest with 4 virtual CPUs on a Fedora 45 host (Core i7-10750H):
 
 The ping-pong result varied from boot to boot even with the virtual CPUs pinned to separate host cores (some pairs of
 CPUs stayed near 145k); the cause was the guest driver bug in item 15. QEMU's numbers come from its default `-cpu host`, which also
-offers the guest some paravirtual features VirtualBox doesn't (PV IPIs, PV TLB flush, TSC deadline timer).
+offered the guest some paravirtual features VirtualBox did not have then (PV IPIs, PV TLB flush, TSC deadline timer; see
+items 16 and 17).
 
 ## 14. Linux hosts (KVM): guest RAM in huge pages
 

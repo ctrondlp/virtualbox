@@ -1,9 +1,10 @@
-# VirtualBox fork: faster on Hyper-V, Vulkan for Linux guests, macOS guests
+# VirtualBox fork: faster on Hyper-V and KVM, Vulkan for Linux guests, macOS guests
 
 This is a fork of [Oracle VirtualBox](https://github.com/VirtualBox/virtualbox).
 It adds:
 
 - speed on Windows hosts where VirtualBox runs on top of Hyper-V;
+- fixes and speed on Linux hosts where it runs on KVM;
 - a virtio-gpu device that gives Linux guests Vulkan on the host graphics card,
   for example to run an LLM in a guest;
 - support for macOS guests;
