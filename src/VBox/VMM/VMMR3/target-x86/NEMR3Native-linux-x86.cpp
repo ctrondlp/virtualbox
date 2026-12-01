@@ -1218,7 +1218,21 @@ DECLHIDDEN(int) nemR3NativeInitCompletedRing3(PVM pVM)
     int rc = SSMR3RegisterInternal(pVM, "nem-lnx", 1, NEM_LNX_SAVED_STATE_VERSION, sizeof(uint64_t) * pVM->cCpus + 8,
                                    NULL, NULL, NULL,
                                    NULL, nemR3LnxSaveExec, NULL,
-                                   NULL, nemR3LnxLoadExec, nemR3LnxLoadDone);
+                                   NULL, nemR3LnxLoadExec, NULL);
+    if (RT_FAILURE(rc))
+        return rc;
+
+    /*
+     * The load-done work (MP state and so on) must happen after every load.  SSM
+     * only calls pfnLoadDone of a unit with a load callback when the state had
+     * data for it, which states saved before the unit above had any don't: the
+     * vCPUs then never got their MP state and the resumed guest hung.  So it is
+     * a unit of its own without load callbacks, which SSM always calls.
+     */
+    rc = SSMR3RegisterInternal(pVM, "nem-lnx-done", 1, 0 /*uVersion*/, 0 /*cbGuess*/,
+                               NULL, NULL, NULL,
+                               NULL, NULL, NULL,
+                               NULL, NULL, nemR3LnxLoadDone);
     if (RT_FAILURE(rc))
         return rc;
 
