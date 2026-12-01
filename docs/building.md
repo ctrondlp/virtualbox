@@ -120,6 +120,11 @@ Additions.
 from one thread, which waited for a CPU halted inside KVM to wake up. With `nem-linux-tsc-query-nowait` it takes as long
 as any other `debugvm info` command.
 
+**Resuming a saved VM after updating** needed `nem-linux-ssm-load-done`. Builds from `nem-linux-tsc-deadline` on, before
+this fix, could not resume a state saved by an earlier build: only the first virtual CPU was started again and the guest
+froze (Linux and Windows). Update before resuming such a VM. With the fix, states saved before, by those builds and by the
+current one all resume. A guest resumed from an older state keeps its old devices and CPU features until it is restarted.
+
 Still open on a Linux host:
 
 * **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:

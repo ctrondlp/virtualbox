@@ -66,6 +66,7 @@ in this fork.
 | `nem-linux-halted-extint` | Linux hosts (KVM): network booting a BIOS VM hung at the iPXE prompt, also with unmodified VirtualBox, because an interrupt given to KVM as already injected does not wake a halted vCPU; it is now queued with KVM_INTERRUPT | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `pgm-nem-no-balloon` | Memory ballooning is refused when guest memory is plain host memory (KVM, NEM): it was accepted, and deflating the balloon ended in a guru meditation | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-tsc-query-nowait` | Linux hosts (KVM): reading the CPU clock of another running vCPU waited until that one left KVM, so debugvm info clocks took seconds and could hang the VM; the calling thread now uses its own | Planned for upstream ([details](building.html#building-on-a-linux-host)) |
+| `nem-linux-ssm-load-done` | Linux hosts (KVM): a state saved by an earlier build did not resume (only the first CPU was started again) since the nem-lnx unit got load callbacks; the load-done work is now a unit of its own | local for now ([details](building.html#building-on-a-linux-host)) |
 | `nem-linux-exit-stats` | Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind) | local for now |
 
 ## Storage and boot
