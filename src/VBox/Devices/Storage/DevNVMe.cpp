@@ -2428,6 +2428,30 @@ static VBOXSTRICTRC HcVs_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, uint6
 }
 
 /**
+ * Lowers the pin based interrupt of a vector without masking the vector.
+ */
+static void nvmeIntrVecLowerLine(PPDMDEVINS pDevIns, PNVME pThis, uint32_t u32IntrVec)
+{
+    PNVMEINTRVEC pIntr = &pThis->aIntrVecs[u32IntrVec];
+    if (   !pIntr->fIntrDisabled
+        && ASMAtomicReadS32(&pIntr->cEvtsWaiting) > 0)
+        nvmeIntrUpdate(pDevIns, u32IntrVec, false /* fSet */);
+}
+
+
+/**
+ * Raises the pin based interrupt of a vector again if events are waiting.
+ */
+static void nvmeIntrVecRaiseLine(PPDMDEVINS pDevIns, PNVME pThis, uint32_t u32IntrVec)
+{
+    PNVMEINTRVEC pIntr = &pThis->aIntrVecs[u32IntrVec];
+    if (   !pIntr->fIntrDisabled
+        && ASMAtomicReadS32(&pIntr->cEvtsWaiting) > 0)
+        nvmeIntrUpdate(pDevIns, u32IntrVec, true /* fSet */);
+}
+
+
+/**
  * Read the interrupt mask set (INTMS) register.
  */
 static VBOXSTRICTRC HcIntrMaskSet_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, uint64_t *pu64Value)
@@ -2446,12 +2470,10 @@ static VBOXSTRICTRC HcIntrMaskSet_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iR
     uint32_t u32Mask = (uint32_t)u64Value;
 
     /*
-     * Clear the interrupt if the corresponding vector was masked out and has an interrupt pending.
-     *
-     * The stock Windows driver shipping with Windows 10 at least has a bug in the
-     * interrupt handler if pin based interrupts are used. Even though there is only one
-     * interrupt vector available vector 0 it always tries to mask vector 1 resulting in
-     * a stuck interrupt handler because the interrupt is never deasserted blocking the CPU.
+     * The stock Windows driver, at least the one shipping with Windows 10, handles
+     * pin based interrupts as if it had two vectors: there is only vector 0, but
+     * it masks and unmasks vector 1.  A mask which never touches vector 0 would
+     * leave the line asserted and the interrupt handler stuck in it.
      *
      * See chapter 7.5.1 "Pin Based, Single MSI, and Multiple MSI Behavior" of the 1.2 NVMe spec:
      *
@@ -2461,10 +2483,16 @@ static VBOXSTRICTRC HcIntrMaskSet_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iR
      *     Therefore, while in wire mode, a single wire remains active, while in MSI mode, several messages may
      *     be sent, as each edge triggered event on a port shall cause a new message.
      *
-     * As a workaround call nvmeIntrUpdate always on the first interrupt vector if MSI is not enabled.
+     * Masking vector 0 for such a write isn't right either: the driver doesn't
+     * pair these writes strictly across processors, and after a last mask without
+     * an unmask the completions stayed undelivered until it reset the controller
+     * (Event 129 of stornvme).  So only lower the line, leaving vector 0
+     * unmasked: the next completion raises it again.
      */
-    if (!nvmeIsMSIEnabled(pDevIns->apPciDevs[0]))
-        u32Mask |= 0x1;
+    if (   !nvmeIsMSIEnabled(pDevIns->apPciDevs[0])
+        && u32Mask != 0
+        && !(u32Mask & RT_BIT_32(0)))
+        nvmeIntrVecLowerLine(pDevIns, pThis, 0);
 
     for (uint32_t idxIntrVec = 0; idxIntrVec < NVME_INTR_VEC_MAX; idxIntrVec++)
     {
@@ -2495,7 +2523,14 @@ static VBOXSTRICTRC HcIntrMaskClr_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iR
     RT_NOREF(iReg);
     uint32_t u32Mask = (uint32_t)u64Value;
 
-    /* See comment in HcIntrMaskSet_w() above. */
+    /*
+     * See comment in HcIntrMaskSet_w() above.  Vector 0 is unmasked as well, as
+     * it may still be masked from a saved state made when both were, and the line
+     * is raised again if the write didn't name vector 0.
+     */
+    bool const fRaiseAgain =    !nvmeIsMSIEnabled(pDevIns->apPciDevs[0])
+                             && u32Mask != 0
+                             && !(u32Mask & RT_BIT_32(0));
     if (!nvmeIsMSIEnabled(pDevIns->apPciDevs[0]))
         u32Mask |= 0x1;
 
@@ -2508,6 +2543,8 @@ static VBOXSTRICTRC HcIntrMaskClr_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iR
             nvmeIntrUpdate(pDevIns, idxIntrVec, true /* fSet */);
     }
     ASMAtomicAndU32(&pThis->u32IntrMask, ~u32Mask);
+    if (fRaiseAgain)
+        nvmeIntrVecRaiseLine(pDevIns, pThis, 0);
     return VINF_SUCCESS;
 }
 
