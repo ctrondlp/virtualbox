@@ -1435,6 +1435,21 @@ void devpciR3CommonRestoreConfig(PPDMDEVINS pDevIns, PPDMPCIDEV pDev, uint8_t co
                     /* safe, only needs to go to the config space array */
                     PDMPciDevSetCommand(pDev, 0); /* For remapping, see pciR3CommonLoadExec/ich9pciR3CommonLoadExec. */
                 devpciR3SetCfg(pDevIns, pDev, off, u32Src, cb);
+
+                /* A state saved before the device offered a capability it now puts at the
+                   head of the list (MSI on the PIIX3 bus) has nothing at that offset.  The
+                   registers below come from the state, so the read-only list pointer must
+                   too, or the chain ends in the empty entry and the other capabilities are
+                   lost (after a reset the BIOS no longer finds AHCI disks). */
+                if (   off == VBOX_PCI_CAPABILITY_LIST
+                    && (uint8_t)u32Dst >= 0x40
+                    && (uint8_t)u32Src != (uint8_t)u32Dst
+                    && pbSrcConfig[(uint8_t)u32Dst] == 0)
+                {
+                    LogRel(("PCI: %8s/%u: the saved state has no capability at %02x, using its list pointer %02x\n",
+                            pDev->pszNameR3, pDev->Int.s.CTX_SUFF(pDevIns)->iInstance, (uint8_t)u32Dst, (uint8_t)u32Src));
+                    pbDstConfig[off] = (uint8_t)u32Src;
+                }
             }
         }
 
