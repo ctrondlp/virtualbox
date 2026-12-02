@@ -54,9 +54,6 @@ kernel, and nothing raises the system timer to 1 ms. So the halt, wake-up and ti
 (halt polling, high resolution waits, timer lateness) can differ on an official build with the driver, while per-exit costs
 and fixes in the emulator carry over. Where the stock 7.2.20 release was measured too, the speed page says so.
 
-A step by step checklist to build the integration branch on Windows and check the shared-code changes is on the
-[Windows test page](windows-test.html).
-
 ## Building on a Linux host
 
 A release build with the Qt GUI was made and run on Fedora 45 (GCC 16, Python 3.15), driverless, so VMs run on KVM. Besides
