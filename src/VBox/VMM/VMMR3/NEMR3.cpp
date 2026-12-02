@@ -42,6 +42,7 @@
 #define LOG_GROUP LOG_GROUP_NEM
 #include <VBox/vmm/dbgf.h>
 #include <VBox/vmm/nem.h>
+#include <VBox/vmm/ssm.h>
 #include <VBox/vmm/gim.h>
 #include "NEMInternal.h"
 #include <VBox/vmm/vm.h>
@@ -215,6 +216,24 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
 }
 
 
+#if (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)) && !defined(RT_OS_LINUX)
+/**
+ * @callback_method_impl{FNSSMINTLOADEXEC}
+ *
+ * Saved states made on a Linux host with the KVM backend contain a "nem-lnx"
+ * unit (TSC deadlines, steal time MSR, KVM interface flags).  It describes
+ * nothing this host can use, and without a unit to take it the whole load
+ * fails with VERR_SSM_INTEGRITY_UNIT_NOT_FOUND.  Skip over it.
+ */
+static DECLCALLBACK(int) nemR3SkipLnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVersion, uint32_t uPass)
+{
+    RT_NOREF(pVM, uPass);
+    LogRel(("NEM: Ignoring the KVM data (version %u) of a saved state made on a Linux host\n", uVersion));
+    return SSMR3SkipToEndOfUnit(pSSM);
+}
+#endif
+
+
 /**
  * This is called by HMR3Init() when HM cannot be used.
  *
@@ -233,6 +252,14 @@ VMMR3_INT_DECL(int) NEMR3Init(PVM pVM, bool fFallback, bool fForced)
 {
     Assert(pVM->bMainExecutionEngine != VM_EXEC_ENGINE_NATIVE_API);
     int rc;
+#if (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)) && !defined(RT_OS_LINUX)
+    rc = SSMR3RegisterInternal(pVM, "nem-lnx", 1, 0 /*uVersion*/, 0 /*cbGuess*/,
+                               NULL, NULL, NULL,
+                               NULL, NULL, NULL,
+                               NULL, nemR3SkipLnxLoadExec, NULL);
+    if (RT_FAILURE(rc))
+        return rc;
+#endif
     if (pVM->nem.s.fEnabled)
     {
 #ifdef VBOX_WITH_NATIVE_NEM
