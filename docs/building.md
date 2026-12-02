@@ -130,8 +130,10 @@ Still open on a Linux host:
 * **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:
   the iPXE boot ROM returns without preserving a register the BIOS relies on. Fixing it needs a rebuilt BIOS image.
   Power the VM off and boot from another device.
-* **Moving a saved VM off KVM:** a state saved by a build with these changes on a KVM host holds KVM-only data and will not
-  load on a Windows host or with VirtualBox's own kernel driver. Shut the VM down before moving it.
+* **Moving a saved VM off KVM:** a state saved by a build with these changes on a KVM host holds KVM-only data and would not
+  load on a Windows host or with VirtualBox's own kernel driver. The branch `nem-kvm-state-load-elsewhere` skips that data on
+  non-Linux x86 hosts. It is **untested**: the Linux build only compiled it with the guard forced on, and other parts of
+  such a state (for example the KVM interrupt controller) may still not load. Shut the VM down before moving it.
 * **A saved Windows BIOS VM on the ICH9 chipset with an NVMe data disk,** saved before `nvme-windows-no-msix`: the disk
   controller now offers one memory region less than the saved state has. Not tested; shut such a VM down before updating.
 * **Not tried:** this fork's current changes have not been built or run on a Windows or an AMD host.
