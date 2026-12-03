@@ -135,10 +135,10 @@ start on demand and ships an override value, so from an elevated prompt inside t
 Then shut the VM down completely (not a hybrid shutdown with Fast Startup) and attach the disk to an NVMe controller. If a
 boot fails once, Windows marks the next boot for repair and goes to its recovery screen, so fix the cause first.
 
-What was not checked: Windows 11 guests, EFI firmware, other host systems, and restoring a saved state of a Windows BIOS VM
-that already had an NVMe controller (it will not load, because the buffer size changed; that controller did not work
-before). The change in the VM configuration code was compiled, but the measured configuration was set through extra data
-(`VBoxInternal/Devices/nvme/0/Config/CtrlMemBufSize` = 0), which is what the code produces.
+What was not checked: Windows 11 guests, EFI firmware, and restoring a saved state of a Windows BIOS VM that already had an
+NVMe controller (it will not load, because the buffer size changed; that controller did not work before). The measured
+configuration was set through extra data (`VBoxInternal/Devices/nvme/0/Config/CtrlMemBufSize` = 0); that the VM
+configuration code writes the same setting by itself was checked later on a Windows host.
 
 ## 5. Message signalled interrupts with the default chipset
 
@@ -149,7 +149,15 @@ virtio, HD Audio) fell back to its shared, level triggered interrupt pin in a PI
 use MSI. On that pin an NVMe controller has one interrupt for all its queues, each interrupt costs an extra exit for the
 end of interrupt, and the pin is what the Windows NVMe hangs on Linux hosts came from. The PIIX3 bus now lets devices use
 MSI and MSI-X too (with an I/O APIC; `VBoxInternal/Devices/pci/0/Config/MsiSupported` = 0 turns it off). A saved state
-from before keeps its PCI configuration without the capabilities, so such a guest carries on with the pin.
+from before keeps its PCI configuration without the capabilities, so such a guest carries on with the pin until it is
+powered off. At first the restore left the capability list of such a guest broken, and after the next reset the BIOS did
+not find a SATA disk any more; that is fixed (tested with SATA and NVMe states).
+
+**NVMe on the pin.** Without MSI, the Windows 10 NVMe driver masks and unmasks an interrupt vector that does not exist. The
+controller applied that to its only real vector, and sometimes no unmask followed: the driver then reset the controller
+(`stornvme` event 129), in 9 of 9 boots of this fork's build and 1 of 3 boots of unmodified VirtualBox on a Windows host.
+The controller now only lowers the interrupt line for such a mask (branch `nvme-cq-phase-tag`): no reset in 5 boots, 2
+rounds of save, restore and reset, and the later checks through `VBoxManage`.
 
 The Windows NVMe driver does not start on a BIOS VM's NVMe controller when it also offers MSI-X: the table needs one more
 memory region, which runs into the same driver problem as the controller memory buffer above, and Windows stops with
@@ -163,6 +171,7 @@ NVMe controller now leaves out MSI-X as well as the buffer.
 | End of interrupt exits during the test | about one per request | almost none |
 
 With the shared pin more parallel requests made the disk slower; with MSI it scales. Checked with Windows 10 (boot, VM
-resets, reboots from within Windows, save/restore, pause/resume) and Fedora 45 (boot, save/restore, resets). Not checked:
-other host systems, EFI firmware, older guests that may not handle MSI well (turn it off with the setting above).
+resets, reboots from within Windows, save/restore, pause/resume) and Fedora 45 (boot, save/restore, resets), and Windows 10
+again on a Windows host. Not checked: EFI firmware, and older guests that may not handle MSI well (turn it off with the
+setting above).
 

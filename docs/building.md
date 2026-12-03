@@ -91,7 +91,7 @@ After a VM reset or a reboot from within Windows the storm came back, because th
 previous boot and so never learned the CPUs' logical IDs again: `nem-linux-reset-apic-routes` clears the routes on reset,
 and Windows now comes back from resets and reboots in about 15 s.
 
-**A reset after a restore** needed `pgm-rom-write-offset`: after a saved state was restored, the next VM reset stopped
+**A reset after a restore** needed `717-pgm-rom-write-offset`: after a saved state was restored, the next VM reset stopped
 the BIOS with the network boot ROM banner on the screen. A write to the RAM copy of a shadowed ROM added the offset into
 the page twice, so the iPXE ROM overwrote itself during start-up. The bug is in code that every host uses; it was seen on
 KVM. Windows and Fedora now come back from repeated restores and resets.
@@ -106,7 +106,7 @@ Ctrl-B" prompt, also with unmodified VirtualBox. A timer interrupt delivered thr
 KVM in a way that does not wake a halted CPU, so no further interrupts came. A VM now gets its address by DHCP, loads a
 boot program over TFTP and runs it.
 
-**Memory ballooning** is not available when VirtualBox runs on KVM. Without `pgm-nem-no-balloon` the request was
+**Memory ballooning** is not available when VirtualBox runs on KVM. Without `863-pgm-nem-no-balloon` the request was
 accepted anyway, and deflating the balloon ended in a guru meditation; it is now refused and the guest keeps its memory.
 
 **Linux Guest Additions** were tried with a Fedora 45 guest and Fedora's own `virtualbox-guest-additions` 7.2.22: version
@@ -130,16 +130,36 @@ Still open on a Linux host:
 * **A failed network boot** (no boot server or file) leaves a BIOS VM spinning instead of trying the next boot device:
   the iPXE boot ROM returns without preserving a register the BIOS relies on. Fixing it needs a rebuilt BIOS image.
   Power the VM off and boot from another device.
-* **Moving a saved VM off KVM:** a state saved by a build with these changes on a KVM host holds KVM-only data and would not
-  load on a Windows host or with VirtualBox's own kernel driver. The branch `nem-kvm-state-load-elsewhere` skips that data on
-  non-Linux x86 hosts. It is **untested**: the Linux build only compiled it with the guard forced on, and other parts of
-  such a state (for example the KVM interrupt controller) may still not load. Shut the VM down before moving it.
+* **Moving a saved VM off KVM:** a state saved on a KVM host holds KVM-only data. The branch `nem-kvm-state-load-elsewhere`
+  skips it on other x86 hosts. A guest using the TSC-deadline timer (the default here for Linux guests) cannot continue
+  there, so its state is refused with a message; set `VBoxInternal/NEM/TscDeadline` to 0 on the Linux host before saving,
+  or shut the VM down before moving it. Tried once in each direction of that setting, with a Linux test guest moved to a
+  Windows host. Not tried: other guests, and a host running VirtualBox's own kernel driver.
 * **A saved Windows BIOS VM on the ICH9 chipset with an NVMe data disk,** saved before `nvme-windows-no-msix`: the disk
   controller now offers one memory region less than the saved state has. Not tested; shut such a VM down before updating.
-* **Not tried:** this fork's current changes have not been built or run on a Windows or an AMD host.
+* **Not tried:** AMD hosts. Windows hosts were checked, see [below](#checked-on-a-windows-host).
 * VirtualBox's own Hyper-V emulation (and so the synthetic timer change for Hyper-V hosts) is not used on the KVM backend.
   Since `nem-linux-kvm-hyperv` Windows guests get the Hyper-V interface that KVM implements instead (see the
   [speed page](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again)).
+
+## Checked on a Windows host
+
+A release build of the integration branch, driverless, on Windows 11 with an Intel processor:
+
+* **Windows 10 on SATA and on NVMe** (default PIIX3 chipset, installed from scratch): boot, resets, repeated save and
+  restore, and clean disk checks. Memory ballooning is refused.
+* **Installed build, started with `VBoxManage`:** a Linux guest with 8 virtual CPUs saved and restored in the middle of its
+  CPU test (all 93 checks pass); Windows 10 on NVMe with and without MSI through two rounds of save, restore and reset
+  with no storage driver errors; and a copy of an existing Windows 10 VM through boot, reset, save, restore and shutdown.
+  The manager window opens. Once, that copy ignored the first press of the power button after a restore and shut down on
+  the second; a test VM did not do this, and the cause is not known.
+
+The checks found three problems, all fixed: a state saved by an earlier build of this fork on the PIIX3 chipset lost the
+disk at the next reset ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset)), a state
+from a Linux host could load and then hang (above), and the Windows NVMe driver kept resetting a controller on a line
+interrupt (also seen with unmodified VirtualBox).
+
+Not checked: AMD processors, saved states of the official release, and a build with the kernel driver.
 
 ## Other limits of an unofficial build
 

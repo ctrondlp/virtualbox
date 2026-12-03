@@ -37,31 +37,32 @@ Speed on Linux (KVM) hosts|vmmdev-guest-heartbeat-off|local for now ([speed page
 Speed on Linux (KVM) hosts|nem-linux-tsc-deadline|local for now ([speed page](speed.html#16-linux-hosts-kvm-the-tsc-deadline-timer))||The guest gets the TSC-deadline mode of the KVM in-kernel APIC timer: one MSR write per timer, handled in the kernel; timer wake-ups about 4 % more frequent and 8 % less late, slightly ahead of QEMU/KVM
 Speed on Linux (KVM) hosts|nem-linux-kvm-pv|local for now ([speed page](speed.html#17-linux-hosts-kvm-pv-ipis-steal-time-and-pv-tlb-flush))|nem-linux-tsc-deadline|The guest gets the PV IPIs, PV sched yield, steal time and PV TLB flush KVM implements in the kernel, as with QEMU: TLB shootdowns 10-20 times faster when the host CPUs are busy with other work
 Speed on Linux (KVM) hosts|nem-linux-kvm-hyperv|local for now ([speed page](speed.html#18-linux-hosts-kvm-windows-guests-get-the-hyper-v-interface-again))|nem-linux-kvm-pv|The Windows guest gets the Hyper-V interface KVM implements in the kernel (it got the Minimal one on KVM): QueryPerformanceCounter 300 times faster, cross-CPU wake-ups 4 times faster, timers 4 times less late, an idle VM uses 13 % instead of 50 % of a host CPU
-Correctness fixes|861-x2apic-off-keeps-apic|Planned for upstream (targets issue [#861](https://github.com/VirtualBox/virtualbox/issues/861))
+Correctness fixes|1029-x2apic-off-keeps-apic|[Open PR #1030](https://github.com/VirtualBox/virtualbox/pull/1030) (upstream issue [#1029](https://github.com/VirtualBox/virtualbox/issues/1029))
 Correctness fixes|930-iem-riprel-cbimm|[Open PR #931](https://github.com/VirtualBox/virtualbox/pull/931)||Fix RIP-relative memory operand decoding of ADCX/ADOX and VEX imm8 instructions (upstream issue [#930](https://github.com/VirtualBox/virtualbox/issues/930)), with a test tidy-up
 Correctness fixes|932-nem-tpr-low-nibble|[Open PR #933](https://github.com/VirtualBox/virtualbox/pull/933)||Keep the APIC TPR low nibble when syncing CR8 under Hyper-V (upstream issue [#932](https://github.com/VirtualBox/virtualbox/issues/932))
 Correctness fixes|iem-vcvt-256-source-reg|Planned for upstream
 Correctness fixes|nem-lazy-db-exits|Planned for upstream
 Correctness fixes|nem-win-restore-drx-after-debugging|Planned for upstream
 Correctness fixes|virtio-core-restore-queue-select|Planned for upstream
-Correctness fixes|hda-dpbase-upper-half|Planned for upstream ([details](virtio-gpu.html#opengl-for-steamos-game-mode-and-desktop))||Linux guests on the HD Audio controller were silent when their DMA position buffer was above 4 GB of guest memory: writing the lower address register dropped the upper half
+Correctness fixes|896-hda-dpbase-upper-half|[Open PR #1031](https://github.com/VirtualBox/virtualbox/pull/1031) (targets issue [#896](https://github.com/VirtualBox/virtualbox/issues/896), [details](virtio-gpu.html#opengl-for-steamos-game-mode-and-desktop))||Linux guests on the HD Audio controller were silent when their DMA position buffer was above 4 GB of guest memory: writing the lower address register dropped the upper half
 Correctness fixes|ioapic-restore-apic-routes|Planned for upstream ([details](virtio-gpu.html#linux-hosts))||Linux hosts (KVM): a guest froze after its saved state was restored, because KVM no longer reported the end of level triggered interrupts (disk, network, ACPI) to the I/O APIC
 Correctness fixes|nem-linux-reset-mp-state|Planned for upstream ([details](virtio-gpu.html#linux-hosts))||Linux hosts (KVM): resetting a VM whose CPUs were busy crashed it or left it without a running CPU, because KVM kept the run state of the CPUs across the reset
 Correctness fixes|nem-linux-timer-wakeup|Planned for upstream ([details](building.html#building-on-a-linux-host))||Linux hosts (KVM): Windows guests ran with their clock at a fraction of real time, Setup stalled and resets crawled, because the timer EMT was not woken from KVM when a timer came due and could lose the wake-up altogether
 Correctness fixes|nem-linux-lowprio-rr|Planned for upstream ([details](building.html#building-on-a-linux-host))||Linux hosts (KVM): Windows on the NVMe controller of a BIOS VM hung at boot in an interrupt storm, because KVM sent every lowest priority interrupt of a pin to the same CPU; the CPU is now picked in turn
 Correctness fixes|nem-linux-reset-apic-routes|Planned for upstream ([details](building.html#building-on-a-linux-host))|nem-linux-lowprio-rr|Linux hosts (KVM): the same storm came back after a VM reset or a reboot from within Windows, because the routes of the previous boot were kept and the CPUs were never picked in turn again; the routes are now cleared on reset
-Correctness fixes|pgm-rom-write-offset|Planned for upstream ([details](building.html#building-on-a-linux-host))||A write to the RAM copy of a shadowed ROM added the offset into the page twice: after a saved state was restored, the next VM reset left the BIOS halted at the network boot ROM banner, the iPXE ROM having overwritten itself
-Correctness fixes|nem-linux-rom-readonly|Planned for upstream ([details](building.html#building-on-a-linux-host))|pgm-rom-write-offset|Linux hosts (KVM): guests could overwrite their own ROMs (video BIOS, ACPI tables) and the change survived resets; ROMs are now mapped read-only so writes reach the ROM write handler
+Correctness fixes|717-pgm-rom-write-offset|Planned for upstream (targets issue [#717](https://github.com/VirtualBox/virtualbox/issues/717), [details](building.html#building-on-a-linux-host))||A write to the RAM copy of a shadowed ROM added the offset into the page twice: after a saved state was restored, the next VM reset left the BIOS halted at the network boot ROM banner, the iPXE ROM having overwritten itself
+Correctness fixes|nem-linux-rom-readonly|Planned for upstream ([details](building.html#building-on-a-linux-host))|717-pgm-rom-write-offset|Linux hosts (KVM): guests could overwrite their own ROMs (video BIOS, ACPI tables) and the change survived resets; ROMs are now mapped read-only so writes reach the ROM write handler
 Correctness fixes|nem-linux-halted-extint|Planned for upstream ([details](building.html#building-on-a-linux-host))||Linux hosts (KVM): network booting a BIOS VM hung at the iPXE prompt, also with unmodified VirtualBox, because an interrupt given to KVM as already injected does not wake a halted vCPU; it is now queued with KVM_INTERRUPT
-Correctness fixes|pgm-nem-no-balloon|Planned for upstream ([details](building.html#building-on-a-linux-host))||Memory ballooning is refused when guest memory is plain host memory (KVM, NEM): it was accepted, and deflating the balloon ended in a guru meditation
+Correctness fixes|863-pgm-nem-no-balloon|[Open PR #1032](https://github.com/VirtualBox/virtualbox/pull/1032) (targets issue [#863](https://github.com/VirtualBox/virtualbox/issues/863), [details](building.html#building-on-a-linux-host))||Memory ballooning is refused when guest memory is plain host memory (KVM, NEM): it was accepted, and deflating the balloon ended in a guru meditation
 Correctness fixes|nem-linux-tsc-query-nowait|Planned for upstream ([details](building.html#building-on-a-linux-host))||Linux hosts (KVM): reading the CPU clock of another running vCPU waited until that one left KVM, so debugvm info clocks took seconds and could hang the VM; the calling thread now uses its own
 Correctness fixes|nem-linux-ssm-load-done|local for now ([details](building.html#building-on-a-linux-host))|nem-linux-kvm-hyperv|Linux hosts (KVM): a state saved by an earlier build did not resume (only the first CPU was started again) since the nem-lnx unit got load callbacks; the load-done work is now a unit of its own
-Correctness fixes|nem-linux-tsc-deadline-state|local for now ([details](building.html#building-on-a-linux-host))|nem-linux-ssm-load-done|NEM/linux saved states with the TSC deadline timer: they failed to load on AMD hosts (CPU check), and saving a restored VM before resuming it lost the pending timer. Found by code review
+Correctness fixes|nem-linux-tsc-deadline-state|local for now ([details](building.html#building-on-a-linux-host))|nem-linux-ssm-load-done|NEM/linux saved states with the TSC deadline timer: they failed to load on AMD hosts (CPU check), and saving a restored VM before resuming it lost the pending timer. Found by code review. Other hosts keep the CPU check
+Correctness fixes|nem-kvm-state-load-elsewhere|Planned for upstream ([details](building.html#building-on-a-linux-host))||Saved states made with the Linux KVM backend skip its KVM-only data on other x86 hosts instead of being refused for it; a state of a guest using the TSC-deadline timer, which would load and then hang, is refused with instructions
 Correctness fixes|nem-linux-exit-stats|local for now||Linux hosts (KVM): the I/O APIC EOI and Hyper-V exits are counted (an interrupt storm showed up as exits of no known kind)
 Storage and boot|bios-nvme-boot|Planned for upstream ([storage page](storage.html#1-booting-from-nvme-with-the-bios-firmware))
 Storage and boot|nvme-windows-no-cmb|Planned for upstream ([storage page](storage.html#4-windows-guests-on-an-nvme-controller))
-Storage and boot|nvme-cq-phase-tag|Planned for upstream||The NVMe controller now keeps the phase tag of its completion queues as the NVMe spec says, instead of inverting the one it finds in guest memory (wrong when the guest did not zero the queue, as after a reset); also deasserts its interrupt pin on controller reset, and info nvme verbose shows the queues
-Storage and boot|pci-piix3-msi|Planned for upstream ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset))||The default PIIX3 chipset lets devices use MSI and MSI-X (it only offered their shared interrupt pin): Windows on NVMe reads 15 to 40 times faster with 16 requests in parallel, and the pin based interrupt storms are gone
+Storage and boot|nvme-cq-phase-tag|Planned for upstream||The NVMe controller now keeps the phase tag of its completion queues as the NVMe spec says, instead of inverting the one it finds in guest memory (wrong when the guest did not zero the queue, as after a reset); also deasserts its interrupt pin on controller reset, and info nvme verbose shows the queues; on a line interrupt, Windows masking a vector that does not exist no longer masks the real one, which made its NVMe driver reset the controller
+Storage and boot|pci-piix3-msi|Planned for upstream ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset))||The default PIIX3 chipset lets devices use MSI and MSI-X (it only offered their shared interrupt pin): Windows on NVMe reads 15 to 40 times faster with 16 requests in parallel, and the pin based interrupt storms are gone; states saved before it restore and reboot correctly
 Storage and boot|nvme-windows-no-msix|Planned for upstream ([storage page](storage.html#5-message-signalled-interrupts-with-the-default-chipset))|nvme-windows-no-cmb|Windows guests on BIOS get the NVMe controller without MSI-X (their NVMe driver does not start with it), keeping plain MSI
 Networking|nat-throughput|local: it changes the bundled libslirp, so it would go to libslirp first ([speed page](speed.html#7-nat-faster-uploads-from-the-guest))||Guest to host TCP over NAT is faster: libslirp writes the data of a burst of guest packets to the host connection in one call instead of one call per packet (on by default, DeferHostWrites=0 turns it off)
 Networking|virtio-hwsim-wifi|local: experimental, may be offered later ([details](virtio-gpu.html#a-simulated-wi-fi-adapter))||A simulated Wi-Fi adapter for Linux guests (the virtio transport of mac80211_hwsim) that never finds a network, for guests that misbehave without a Wi-Fi adapter such as the first-time setup of SteamOS 3.8
@@ -89,6 +90,13 @@ Test tooling (VBoxBFE, the stand-alone front end used for testing)|vboxbfe-vbva-
 Test tooling (VBoxBFE, the stand-alone front end used for testing)|vboxbfe-test-hook|local: only used to run the benchmarks and tests of this fork
 '
 
+# a local branch, else the one on the fork remote, else the argument itself (a commit)
+resolve() {
+    for r in "refs/heads/$1" "refs/remotes/fork/$1" "$1"; do
+        git rev-parse --verify -q "$r^{commit}" > /dev/null && { echo "$r"; return; }
+    done
+}
+
 {
     echo '---'
     echo 'layout: default'
@@ -105,7 +113,8 @@ Test tooling (VBoxBFE, the stand-alone front end used for testing)|vboxbfe-test-
     area=
     echo "$ROWS" | while IFS='|' read -r a b st par desc; do
         [ -z "$b" ] && continue
-        if ! git rev-parse --verify -q "refs/heads/$b" > /dev/null; then
+        ref=$(resolve "$b")
+        if [ -z "$ref" ]; then
             echo "skipping $b: no such branch" >&2
             continue
         fi
@@ -118,9 +127,9 @@ Test tooling (VBoxBFE, the stand-alone front end used for testing)|vboxbfe-test-
             area=$a
         fi
         base=$BASE
-        [ -n "$par" ] && base=$par
+        [ -n "$par" ] && base=$(resolve "$par")
         # the first commit of the branch describes it best (a later one is often just the changelog line)
-        subj=$(git log --reverse --no-merges --format=%s "$base..$b" | head -1 | sed 's/, github:gh-[0-9A-Z]*$//; s/|/\\|/g')
+        subj=$(git log --reverse --no-merges --format=%s "$base..$ref" | head -1 | sed 's/, github:gh-[0-9A-Z]*$//; s/|/\\|/g')
         [ -n "$desc" ] && subj=$desc
         echo "| \`$b\` | $subj | $st |"
     done

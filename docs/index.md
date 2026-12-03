@@ -176,7 +176,7 @@ the measurements.
 * **Correctness:** silent Linux guests on the HD Audio controller with more than about 4 GB of RAM, a saved state of a running virtio-SCSI VM that could not be loaded, wrong source register in two AVX conversions, a RIP-relative decoding bug (pull request
   [#931](https://github.com/VirtualBox/virtualbox/pull/931)), a lost APIC task priority nibble (pull request
   [#933](https://github.com/VirtualBox/virtualbox/pull/933)), debug registers left armed after debugging, and
-  `--x2apic off` turning the APIC off.
+  `--x2apic off` turning the APIC off, and the Windows NVMe driver resetting a controller that uses its interrupt pin.
 * **Guidance from measurements:** an NVMe or virtio-SCSI controller is about 3 times faster than the default SATA
   controller with a deep queue, and the host I/O cache matters a lot ([storage page](storage.html)); NAT uploads were
   limited by the NAT engine, not the network card ([speed page](speed.html)).
@@ -189,11 +189,14 @@ This fork is a staging ground, not a replacement. The goal is to get the speed a
 VirtualBox, so everyone gets them. Each one is written as a stand-alone contribution (a bug or feature issue first, then one
 pull request per change, smallest and best-tested first), with the evidence on the [speed page](speed.html).
 
-* **Open now:** pull request [#931](https://github.com/VirtualBox/virtualbox/pull/931) (a decoding bug in the instruction emulator, issue
-  [#930](https://github.com/VirtualBox/virtualbox/issues/930)) and pull request [#933](https://github.com/VirtualBox/virtualbox/pull/933) (a Hyper-V interrupt priority bug, issue
-  [#932](https://github.com/VirtualBox/virtualbox/issues/932)).
+* **Open now,** as pull requests:
+  [#931](https://github.com/VirtualBox/virtualbox/pull/931) (a decoding bug in the instruction emulator, issue [#930](https://github.com/VirtualBox/virtualbox/issues/930)),
+  [#933](https://github.com/VirtualBox/virtualbox/pull/933) (a Hyper-V interrupt priority bug, issue [#932](https://github.com/VirtualBox/virtualbox/issues/932)),
+  [#1030](https://github.com/VirtualBox/virtualbox/pull/1030) (`--x2apic off` turning the APIC off, issue [#1029](https://github.com/VirtualBox/virtualbox/issues/1029)),
+  [#1031](https://github.com/VirtualBox/virtualbox/pull/1031) (silent HD Audio with a buffer above 4 GB, issue [#896](https://github.com/VirtualBox/virtualbox/issues/896)) and
+  [#1032](https://github.com/VirtualBox/virtualbox/pull/1032) (memory ballooning on Hyper-V and KVM ending in a guru meditation, issue [#863](https://github.com/VirtualBox/virtualbox/issues/863)).
 * **Next, in order:** the other speed and correctness changes marked *Planned for upstream* on the
-  [list of changes](changes.html). Two of them target problems other people already reported upstream, [#861](https://github.com/VirtualBox/virtualbox/issues/861)
+  [list of changes](changes.html). Some target problems other people already reported upstream, such as [#717](https://github.com/VirtualBox/virtualbox/issues/717)
   and [#726](https://github.com/VirtualBox/virtualbox/issues/726).
 * **Staying in this fork for now:** the NAT upload change (it changes the bundled libslirp, so it would go to libslirp
   first), the virtio-gpu device (large and experimental, it may be offered later), [macOS guest

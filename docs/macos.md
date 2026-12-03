@@ -44,8 +44,8 @@ instructions in the emulator for each one, with the eight virtual CPUs queueing 
 
 This needed no code change, only the setting. On macOS Tahoe (26) the same VM settings reach the login screen in about 35 s,
 and a macOS Mojave (10.14) recovery image boots. The speed changes on the [speed page](speed.html) apply to these guests too.
-The x2APIC setting itself had a bug of its own, fixed in `861-x2apic-off-keeps-apic`: turning it off also turned the APIC off,
-and a 64-bit guest then refused to start.
+The x2APIC setting itself had a bug of its own, fixed in `1029-x2apic-off-keeps-apic` (pull request [#1030](https://github.com/VirtualBox/virtualbox/pull/1030)):
+turning it off also turned the APIC off, and a 64-bit guest then refused to start.
 
 ## What was and was not tested
 
