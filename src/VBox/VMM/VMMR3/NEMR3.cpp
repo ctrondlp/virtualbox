@@ -40,6 +40,7 @@
 *   Header Files                                                                                                                 *
 *********************************************************************************************************************************/
 #define LOG_GROUP LOG_GROUP_NEM
+#include <VBox/vmm/cpum.h>
 #include <VBox/vmm/dbgf.h>
 #include <VBox/vmm/nem.h>
 #include <VBox/vmm/ssm.h>
@@ -97,10 +98,14 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
                                   "Enabled"
                                   "|Allow64BitGuests"
                                   "|LovelyMesaDrvWorkaround"
+#if defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)
+                                  /* Only used on Linux; accepted everywhere, as moving a saved state off
+                                     a Linux host needs it (see nemR3SkipLnxLoadDone). */
+                                  "|TscDeadline"
+#endif
 #ifdef RT_OS_LINUX
                                   "|SpecCtrl"
                                   "|LargePages"
-                                  "|TscDeadline"
                                   "|KvmPvFeatures"
                                   "|KvmHyperV"
 #endif
@@ -218,6 +223,17 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
 
 #if (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)) && !defined(RT_OS_LINUX)
 /**
+ * @callback_method_impl{FNSSMINTLOADPREP}
+ */
+static DECLCALLBACK(int) nemR3SkipLnxLoadPrep(PVM pVM, PSSMHANDLE pSSM)
+{
+    RT_NOREF(pSSM);
+    pVM->nem.s.fLoadingKvmData = false;
+    return VINF_SUCCESS;
+}
+
+
+/**
  * @callback_method_impl{FNSSMINTLOADEXEC}
  *
  * Saved states made on a Linux host with the KVM backend contain a "nem-lnx"
@@ -227,9 +243,37 @@ VMMR3_INT_DECL(int) NEMR3InitConfig(PVM pVM)
  */
 static DECLCALLBACK(int) nemR3SkipLnxLoadExec(PVM pVM, PSSMHANDLE pSSM, uint32_t uVersion, uint32_t uPass)
 {
-    RT_NOREF(pVM, uPass);
+    RT_NOREF(uPass);
+    pVM->nem.s.fLoadingKvmData = true;
     LogRel(("NEM: Ignoring the KVM data (version %u) of a saved state made on a Linux host\n", uVersion));
     return SSMR3SkipToEndOfUnit(pSSM);
+}
+
+
+/**
+ * @callback_method_impl{FNSSMINTLOADDONE}
+ *
+ * Refuses states of guests which need something only the KVM backend has: the
+ * guest CPUID, taken from the state, may offer the TSC deadline mode of the
+ * APIC timer, which the APIC emulation used here doesn't implement.  Such a
+ * guest would load and then hang for lack of timer interrupts.
+ */
+static DECLCALLBACK(int) nemR3SkipLnxLoadDone(PVM pVM, PSSMHANDLE pSSM)
+{
+    if (!pVM->nem.s.fLoadingKvmData)
+        return VINF_SUCCESS;
+    pVM->nem.s.fLoadingKvmData = false;
+# ifdef VBOX_VMM_TARGET_X86
+    if (CPUMR3GetGuestCpuIdFeature(pVM, CPUMCPUIDFEATURE_TSC_DEADLINE))
+        return SSMR3SetLoadError(pSSM, VERR_SSM_LOAD_CONFIG_MISMATCH, RT_SRC_POS,
+                                 N_("The saved state is from a Linux host and the guest uses the TSC deadline timer of "
+                                    "its APIC, which this host cannot provide. Shut the guest down on the Linux host "
+                                    "instead, or boot it there with the extra data VBoxInternal/NEM/TscDeadline set to "
+                                    "0 before saving its state"));
+# else
+    RT_NOREF(pSSM);
+# endif
+    return VINF_SUCCESS;
 }
 #endif
 
@@ -256,7 +300,7 @@ VMMR3_INT_DECL(int) NEMR3Init(PVM pVM, bool fFallback, bool fForced)
     rc = SSMR3RegisterInternal(pVM, "nem-lnx", 1, 0 /*uVersion*/, 0 /*cbGuess*/,
                                NULL, NULL, NULL,
                                NULL, NULL, NULL,
-                               NULL, nemR3SkipLnxLoadExec, NULL);
+                               nemR3SkipLnxLoadPrep, nemR3SkipLnxLoadExec, nemR3SkipLnxLoadDone);
     if (RT_FAILURE(rc))
         return rc;
 #endif

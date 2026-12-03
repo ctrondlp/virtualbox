@@ -213,6 +213,9 @@ typedef struct NEM
     /** Set when the debug facility has breakpoints/events enabled that requires
      *  us to use the debug execution loop. */
     bool                        fUseDebugLoop;
+    /** Set while loading a saved state which has the data of the Linux KVM
+     *  backend, on hosts which skip it. */
+    bool                        fLoadingKvmData;
 
 #ifdef VBOX_VMM_TARGET_ARMV8
     /** The PPI interrupt number of the vTimer. */
