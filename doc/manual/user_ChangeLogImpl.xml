@@ -254,6 +254,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>VMM: Fixed writes to the RAM copy of a shadowed ROM going to the
+          wrong offset, which under Hyper-V or KVM left a VM reset after
+          restoring a saved state halted at the iPXE banner
+          (github:gh-717)</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Added natnetwork log and dhcpserver log commands
           to display NAT network and DHCP server log files</para>
       </listitem>
