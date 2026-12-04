@@ -59,6 +59,9 @@ below, "now" with it (5 or 10 runs each):
   idle; a sleep longer than 1 ms is left alone.
 * The generation speed of the same guest still varies from one boot to the next (about ±15 %); within one boot it is
   steady. Mesa's own `VN_PERF` switches make it slower, so the defaults are the fast setting.
+* Re-measured on 2026-12-04 (same builds, host desktop busy with another GPU program): host 3B 8,531 / 214.7 and 7B
+  3,314 / 111.6; guest 3B 5,719 / 84 and 7B 3,430 / 49 (prompt / generation, tokens per second). Prompt processing is where
+  it was; generation varied by 20–35 % between runs that day on both sides.
 
 ### Other guest distributions
 
@@ -228,6 +231,12 @@ the device is there and gets a Wi-Fi interface that never finds a network. Frame
 * `VBoxManage debugvm <vm> info virtiogpu` shows how much host GPU memory the guest holds against the limit.
 * **OpenGL next to Vulkan:** `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-gpu/0/Config/Virgl 1`
   ([above](#opengl-for-steamos-game-mode-and-desktop)).
+* **A device-local, host-visible memory type:** `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-gpu/0/Config/BarMemory 1`
+  (default: the value of `Virgl`). Cards with a resizable BAR have a memory type that is both device-local and host-visible;
+  the renderer can offer the guest such a type backed by host system memory, because gamescope insists on one for its
+  upload buffer (8 MB) and has no fallback. Programs that prefer that type for large data get system memory instead of
+  VRAM and must fit it into the host-visible window, so it is off unless OpenGL for SteamOS is on. Starting the VM with
+  `--putenv=VKR_HIDE_BAR_MEMORY=1` turns it off on builds that predate the setting.
 
 ## How it works
 
@@ -262,6 +271,10 @@ the device is there and gets a Wi-Fi interface that never finds a network. Frame
   device-local, host-visible memory once an exportable system-memory block exists. The guest allocates asynchronously, so
   it then used an object that was never created, which killed its command ring. The renderer now does not advertise those
   memory types to the guest (staging buffers use system memory anyway). Reproduced with a 100-line host-only program.
+* **A memory type that lied (fixed).** For SteamOS the renderer later re-added a device-local, host-visible type, backed by
+  host system memory. llama.cpp prefers that type for its weights (the ReBAR path) and has no fallback when mapping it
+  fails, so from that day on no model loaded: a 1 GiB mapping into the 1 GiB window failed with "out of device memory".
+  The device now offers the type only with OpenGL for SteamOS or when asked (`BarMemory`, above).
 * **Teardown order.** Linux closes its buffers after it destroys a context, and a guest can destroy a context while its
   memory is still mapped. The device now takes a context's memory out of the window and releases it first, and still
   answers the buffer commands that follow.
@@ -316,4 +329,13 @@ device was empty again and the VM was still running; on a fresh guest the guest 
   does not tell it which display node it belongs to); after upgrading to Mesa 26.2.6 it picks the NVIDIA device and
   `glxinfo` reports the RTX 5070. Windowed OpenGL also needs `MESA_VK_WSI_DEBUG=sw` (below). Nothing in VirtualBox had to change.
 * Windowed Vulkan to a software-rendered guest compositor needs `MESA_VK_WSI_DEBUG=sw` in the guest.
+* OpenCL through Mesa's rusticl on Zink reaches the Venus device with a recent guest Mesa, but it is early (checked
+  2026-12-04). Fedora 44's Mesa 26.2.8 finds no device ("failed to choose pdev": the Venus device does not say which DRM
+  node it is, and that Zink has no fallback for a single device); Arch's Mesa 26.3.1 with the `opencl-mesa` package lists
+  it as an OpenCL 3.1 device. clpeak on it: 0.8 TFLOPS fp32, 30–150 GB/s, 2–3 ms per kernel dispatch, against 34.8 TFLOPS,
+  604 GB/s and 62 µs for the same card through Vulkan from the same guest, so rusticl on Zink itself is the bottleneck.
+  Its transfer test needs a host-visible window larger than 1 GiB (it crashed with "vkMapMemory failed" at the default
+  size and ran through with `HostVisibleSize` 4 GiB), and hashcat does not run: it binds a buffer to a memory object
+  the host never created, which ends the context (a guest driver matter). Nothing in VirtualBox had to change; rusticl on
+  llvmpipe (the guest CPU) works as a fallback.
 * A window larger than 1 GiB is untested.
