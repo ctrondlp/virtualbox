@@ -571,6 +571,9 @@ typedef struct VGPURENDERER
     /** @} */
     /** Whether the device wants OpenGL (virgl) too. */
     bool                        fWantVirgl;
+    /** Whether the device wants the guest to see a device local + host visible memory type
+     * (counted in g_cBarMemoryWanted, see vgpuR3RendererSetBarMemoryEnv). */
+    bool                        fWantBarMemory;
     /** Whether the library has all the entry points OpenGL needs. */
     bool                        fHaveGlSymbols;
     /** Set when the library was initialized with OpenGL (written once by the
@@ -1427,6 +1430,37 @@ static int vgpuR3RendererCall(PVGPURENDERER pThis, PVGPURENDERREQ pReq)
 *   Interface                                                                                                                    *
 *********************************************************************************************************************************/
 
+/** The number of renderer instances in this process whose device wants the guest to see a device
+ *  local + host visible memory type, see vgpuR3RendererSetBarMemoryEnv. */
+static uint32_t volatile g_cBarMemoryWanted = 0;
+
+
+/**
+ * Tells the library whether to offer the guest a device local + host visible memory type.
+ *
+ * The library hides the card's device local + host visible types from the guest (their
+ * allocations cannot be exported for mapping) and, unless VKR_HIDE_BAR_MEMORY is set in the
+ * environment, offers one such type backed by host system memory instead.  It reads the
+ * variable when a guest context initializes its physical device, so this runs at device
+ * construction, before any guest context exists.  The environment is shared by all instances
+ * in the VM process: the type is offered when any of them wants it.  A VKR_KEEP_BAR_MEMORY set
+ * by the user wins in the library and exposes the card's own types.
+ *
+ * @param   fWant           Whether this instance wants the type offered.
+ */
+static void vgpuR3RendererSetBarMemoryEnv(bool fWant)
+{
+    uint32_t const cWanted = fWant ? ASMAtomicIncU32(&g_cBarMemoryWanted) : ASMAtomicReadU32(&g_cBarMemoryWanted);
+    int rc;
+    if (cWanted)
+        rc = RTEnvUnset("VKR_HIDE_BAR_MEMORY");
+    else
+        rc = RTEnvSet("VKR_HIDE_BAR_MEMORY", "1");
+    if (RT_FAILURE(rc))
+        LogRel(("VirtioGpu: Failed to %s VKR_HIDE_BAR_MEMORY in the environment: %Rrc\n", cWanted ? "unset" : "set", rc));
+}
+
+
 /**
  * Loads and initializes the renderer library.
  *
@@ -1435,13 +1469,15 @@ static int vgpuR3RendererCall(PVGPURENDERER pThis, PVGPURENDERREQ pReq)
  * @param   pszLibrary      The library path.
  * @param   fVirgl          Whether to offer OpenGL (virgl) as well as Vulkan (Venus).  Not getting
  *                          it is no failure, see vgpuR3RendererHasVirgl.
+ * @param   fBarMemory      Whether the guest gets a device local + host visible memory type,
+ *                          see vgpuR3RendererSetBarMemoryEnv.
  * @param   pfnFence        The fence callback.
  * @param   pvFenceUser     User argument for pfnFence.
  * @param   ppRenderer      Where to return the renderer instance.
  * @param   pErrInfo        Where to return extended error information, optional.
  */
-DECLHIDDEN(int) vgpuR3RendererCreate(const char *pszLibrary, bool fVirgl, PFNVGPURENDERERFENCE pfnFence, void *pvFenceUser,
-                                     PVGPURENDERER *ppRenderer, PRTERRINFO pErrInfo)
+DECLHIDDEN(int) vgpuR3RendererCreate(const char *pszLibrary, bool fVirgl, bool fBarMemory, PFNVGPURENDERERFENCE pfnFence,
+                                     void *pvFenceUser, PVGPURENDERER *ppRenderer, PRTERRINFO pErrInfo)
 {
     AssertPtrReturn(ppRenderer, VERR_INVALID_POINTER);
     *ppRenderer = NULL;
@@ -1469,6 +1505,8 @@ DECLHIDDEN(int) vgpuR3RendererCreate(const char *pszLibrary, bool fVirgl, PFNVGP
     pThis->pfnFence                       = pfnFence;
     pThis->pvFenceUser                    = pvFenceUser;
     pThis->fWantVirgl                     = fVirgl;
+    pThis->fWantBarMemory                 = fBarMemory;
+    vgpuR3RendererSetBarMemoryEnv(fBarMemory);
 #ifdef RT_OS_WINDOWS
     pThis->hLdrOpenGL                     = NIL_RTLDRMOD;
 #endif
@@ -1588,6 +1626,10 @@ DECLHIDDEN(void) vgpuR3RendererDestroy(PVGPURENDERER pThis, bool fCleanup)
     if (!pThis)
         return;
     AssertReturnVoid(pThis->u32Magic == VGPURENDERER_MAGIC);
+
+    /* The environment stays as it is: no context is created after this. */
+    if (pThis->fWantBarMemory)
+        ASMAtomicDecU32(&g_cBarMemoryWanted);
 
     /* From here on the device may disappear at any time, so the library's fence
        threads must not call it any more (they may outlive us if we have to leak

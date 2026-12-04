@@ -127,8 +127,8 @@ AssertCompileSize(VGPURENDERERBOX, 24);
 /** Pointer to a const box. */
 typedef VGPURENDERERBOX const *PCVGPURENDERERBOX;
 
-DECLHIDDEN(int)  vgpuR3RendererCreate(const char *pszLibrary, bool fVirgl, PFNVGPURENDERERFENCE pfnFence, void *pvFenceUser,
-                                      PVGPURENDERER *ppRenderer, PRTERRINFO pErrInfo);
+DECLHIDDEN(int)  vgpuR3RendererCreate(const char *pszLibrary, bool fVirgl, bool fBarMemory, PFNVGPURENDERERFENCE pfnFence,
+                                      void *pvFenceUser, PVGPURENDERER *ppRenderer, PRTERRINFO pErrInfo);
 DECLHIDDEN(bool) vgpuR3RendererHasVirgl(PVGPURENDERER pRenderer);
 DECLHIDDEN(bool) vgpuR3RendererIsDead(PVGPURENDERER pRenderer);
 DECLHIDDEN(int)  vgpuR3RendererResourceCreate3d(PVGPURENDERER pRenderer, PCVGPURENDERERCREATE3D pArgs);
