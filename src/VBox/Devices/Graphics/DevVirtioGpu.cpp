@@ -165,6 +165,16 @@
  *    (default false).  The guest's OpenGL is then rendered with the host's
  *    OpenGL, which most Linux guests pick for the desktop when it is there.
  *    Windows hosts only; ignored when the host has no usable OpenGL.
+ *  - "BarMemory": offer the guest a memory type that is device local and host
+ *    visible, as a card with a resizable BAR has, backed by host system
+ *    memory (default: the value of "Virgl").  gamescope insists on such a
+ *    type for its upload buffer and has no fallback.  Programs that put
+ *    large data there, as llama.cpp does for its weights, get system memory
+ *    instead of VRAM and must fit it into the host visible window (a mapping
+ *    that does not fit fails), so leave it off for compute use.  The renderer
+ *    library reads this from the VM process environment (VKR_HIDE_BAR_MEMORY,
+ *    set by the device); a VKR_KEEP_BAR_MEMORY set by the user wins there and
+ *    exposes the card's own types.
  *  - "RendererPath": absolute path of the renderer library (default
  *    VIRTIOGPU_RENDERER_DEFAULT_NAME in the VirtualBox architecture
  *    directory).
@@ -4838,7 +4848,7 @@ static DECLCALLBACK(int) vgpuR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
      * Validate and read the configuration.  MmioBase and Irq are read by VirtioCore
      * (MmioBase also here, Venus needs the PCI transport).
      */
-    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "MonitorCount|MmioBase|Irq|Venus|Virgl|RendererPath|HostVisibleSize|MaxBlobMemory|HaltPollHint|MaxHostMemory", "");
+    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "MonitorCount|MmioBase|Irq|Venus|Virgl|BarMemory|RendererPath|HostVisibleSize|MaxBlobMemory|HaltPollHint|MaxHostMemory", "");
 
     uint32_t cMonitors = 1;
     int rc = pHlp->pfnCFGMQueryU32Def(pCfg, "MonitorCount", &cMonitors, 1);
@@ -4857,6 +4867,10 @@ static DECLCALLBACK(int) vgpuR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
     rc = pHlp->pfnCFGMQueryBoolDef(pCfg, "Virgl", &fVirgl, false);
     if (RT_FAILURE(rc))
         return PDMDEV_SET_ERROR(pDevIns, rc, N_("virtio-gpu: Failed to read \"Virgl\""));
+    bool fBarMemory = fVirgl;
+    rc = pHlp->pfnCFGMQueryBoolDef(pCfg, "BarMemory", &fBarMemory, fVirgl);
+    if (RT_FAILURE(rc))
+        return PDMDEV_SET_ERROR(pDevIns, rc, N_("virtio-gpu: Failed to read \"BarMemory\""));
 
     char szRendererPath[RTPATH_MAX];
     rc = pHlp->pfnCFGMQueryStringDef(pCfg, "RendererPath", szRendererPath, sizeof(szRendererPath), "");
@@ -4976,7 +4990,7 @@ static DECLCALLBACK(int) vgpuR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
             AssertReturn(pThisCC->paContexts, VERR_NO_MEMORY);
 
             RTERRINFOSTATIC ErrInfo;
-            rc = vgpuR3RendererCreate(szPath, fVirgl, vgpuR3FenceCallback, pDevIns, &pThisCC->pRenderer,
+            rc = vgpuR3RendererCreate(szPath, fVirgl, fBarMemory, vgpuR3FenceCallback, pDevIns, &pThisCC->pRenderer,
                                       RTErrInfoInitStatic(&ErrInfo));
             if (RT_SUCCESS(rc) && vgpuR3RendererHasVirgl(pThisCC->pRenderer))
             {
@@ -4990,6 +5004,8 @@ static DECLCALLBACK(int) vgpuR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
                 pThis->cbHostVisible   = cbHostVisible;
                 pThis->Config.cCapsets = pThisCC->fVirgl ? 3 : 1;
                 fFeatures              = VIRTIOGPU_FEATURES_OFFERED_VENUS;
+                LogRel(("%s: A device local, host visible memory type is %s\n", pThis->szInstance,
+                        fBarMemory ? "offered to the guest, backed by host system memory" : "not offered to the guest"));
 
                 /* Limit what the guest can allocate on the host GPU (default: no limit). */
                 if (cbMaxHostMemory)

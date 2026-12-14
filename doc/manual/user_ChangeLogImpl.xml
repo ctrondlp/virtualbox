@@ -230,7 +230,7 @@ Rules for adding a changelog entry to make them look more uniform:
       <listitem>
         <para>VBoxManage: Fixed 'modifyvm --x86-x2apic off' also disabling the
           APIC, which stopped 64-bit VMs, VMs with more than one CPU and VMs
-          with an I/O APIC from starting (github:gh-861)</para>
+          with an I/O APIC from starting (github:gh-1029)</para>
       </listitem>
 
       <listitem>
@@ -238,6 +238,26 @@ Rules for adding a changelog entry to make them look more uniform:
           quarter for a single connection and several times for many parallel connections
           on Windows hosts. Set VBoxInternal/Devices/&lt;nic&gt;/0/LUN#0/Config/DeferHostWrites
           to 0 to restore the previous behavior</para>
+      </listitem>
+
+      <listitem>
+        <para>Audio: Fixed silent or stalled playback in Linux guests using the
+          Intel HD Audio controller when the guest placed the DMA position
+          buffer above 4 GB, typically with more than 4 GB of RAM
+          (github:gh-896)</para>
+      </listitem>
+
+      <listitem>
+        <para>VMM: Memory ballooning requests are now refused when VirtualBox
+          runs on Hyper-V or KVM, instead of being accepted and ending in a
+          Guru Meditation later (github:gh-863)</para>
+      </listitem>
+
+      <listitem>
+        <para>VMM: Fixed writes to the RAM copy of a shadowed ROM going to the
+          wrong offset, which under Hyper-V or KVM left a VM reset after
+          restoring a saved state halted at the iPXE banner
+          (github:gh-717)</para>
       </listitem>
 
       <listitem>
