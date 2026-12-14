@@ -40,6 +40,7 @@ Speed on Linux (KVM) hosts|nem-linux-kvm-hyperv|local for now ([speed page](spee
 Correctness fixes|1029-x2apic-off-keeps-apic|[Open PR #1030](https://github.com/VirtualBox/virtualbox/pull/1030) (upstream issue [#1029](https://github.com/VirtualBox/virtualbox/issues/1029))
 Correctness fixes|930-iem-riprel-cbimm|[Open PR #931](https://github.com/VirtualBox/virtualbox/pull/931)||Fix RIP-relative memory operand decoding of ADCX/ADOX and VEX imm8 instructions (upstream issue [#930](https://github.com/VirtualBox/virtualbox/issues/930)), with a test tidy-up
 Correctness fixes|932-nem-tpr-low-nibble|[Open PR #933](https://github.com/VirtualBox/virtualbox/pull/933)||Keep the APIC TPR low nibble when syncing CR8 under Hyper-V (upstream issue [#932](https://github.com/VirtualBox/virtualbox/issues/932))
+Correctness fixes|screenshot-blank-screen|Planned for upstream|3e02458d0d2|Screenshots of a blank or unused guest screen failed, so the manager showed "Failed to acquire display parameter" when pausing a VM with such a monitor; they now give a black image
 Correctness fixes|iem-vcvt-256-source-reg|Planned for upstream
 Correctness fixes|nem-lazy-db-exits|Planned for upstream
 Correctness fixes|nem-win-restore-drx-after-debugging|Planned for upstream

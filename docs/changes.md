@@ -51,6 +51,7 @@ in this fork.
 | `1029-x2apic-off-keeps-apic` | Main/PlatformX86Impl.cpp: Don't disable the APIC when disabling the x2APIC | [Open PR #1030](https://github.com/VirtualBox/virtualbox/pull/1030) (upstream issue [#1029](https://github.com/VirtualBox/virtualbox/issues/1029)) |
 | `930-iem-riprel-cbimm` | Fix RIP-relative memory operand decoding of ADCX/ADOX and VEX imm8 instructions (upstream issue [#930](https://github.com/VirtualBox/virtualbox/issues/930)), with a test tidy-up | [Open PR #931](https://github.com/VirtualBox/virtualbox/pull/931) |
 | `932-nem-tpr-low-nibble` | Keep the APIC TPR low nibble when syncing CR8 under Hyper-V (upstream issue [#932](https://github.com/VirtualBox/virtualbox/issues/932)) | [Open PR #933](https://github.com/VirtualBox/virtualbox/pull/933) |
+| `screenshot-blank-screen` | Screenshots of a blank or unused guest screen failed, so the manager showed "Failed to acquire display parameter" when pausing a VM with such a monitor; they now give a black image | Planned for upstream |
 | `iem-vcvt-256-source-reg` | IEM: vcvtps2pd and vcvtdq2pd (256-bit) converted the wrong source register | Planned for upstream |
 | `nem-lazy-db-exits` | VMM/NEM/win: Only intercept #DB while debugging (WIP, xcpt-2 TF stepping hangs) | Planned for upstream |
 | `nem-win-restore-drx-after-debugging` | VMM/NEM/win: Reload the guest's debug registers after debugging | Planned for upstream |
