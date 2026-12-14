@@ -175,7 +175,7 @@ the measurements.
   with very wide scanlines no longer miss changed pixels.
 * **Correctness:** silent Linux guests on the HD Audio controller with more than about 4 GB of RAM, a saved state of a running virtio-SCSI VM that could not be loaded, wrong source register in two AVX conversions, a RIP-relative decoding bug (pull request
   [#931](https://github.com/VirtualBox/virtualbox/pull/931)), a lost APIC task priority nibble (pull request
-  [#933](https://github.com/VirtualBox/virtualbox/pull/933)), debug registers left armed after debugging, and
+  [#933](https://github.com/VirtualBox/virtualbox/pull/933)), debug registers left armed after debugging,
   `--x2apic off` turning the APIC off, and the Windows NVMe driver resetting a controller that uses its interrupt pin.
 * **Guidance from measurements:** an NVMe or virtio-SCSI controller is about 3 times faster than the default SATA
   controller with a deep queue, and the host I/O cache matters a lot ([storage page](storage.html)); NAT uploads were
