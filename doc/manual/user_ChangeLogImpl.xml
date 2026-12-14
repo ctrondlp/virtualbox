@@ -94,6 +94,12 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>Main: Fixed screenshots of a blank guest screen failing, and the
+          "Failed to acquire display parameter" notifications shown when
+          pausing a VM with a blank or unused monitor</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
       </listitem>

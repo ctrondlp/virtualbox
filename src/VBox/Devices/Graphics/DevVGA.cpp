@@ -5263,7 +5263,8 @@ static DECLCALLBACK(int) vgaR3PortTakeScreenshot(PPDMIDISPLAYPORT pInterface, ui
     size_t cbRequired = pThis->last_scr_width * 4 * pThis->last_scr_height;
     if (cbRequired && cbRequired <= pThis->vram_size)
     {
-        uint8_t *pbData = (uint8_t *)RTMemAlloc(cbRequired);
+        /* Zeroed (black), as the drawing code may leave (parts of) the buffer alone. */
+        uint8_t *pbData = (uint8_t *)RTMemAllocZ(cbRequired);
         if (pbData != NULL)
         {
             /*
