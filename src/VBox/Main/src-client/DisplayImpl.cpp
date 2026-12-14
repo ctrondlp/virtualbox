@@ -1812,6 +1812,10 @@ Display::i_displayTakeScreenshotEMT(Display *pDisplay, ULONG aScreenId, uint8_t 
         {
             vrc = pDisplay->mpDrv->pUpPort->pfnTakeScreenshot(pDisplay->mpDrv->pUpPort, ppbData, pcbData, pcx, pcy);
             *pfMemFree = false;
+            /* The device has nothing to show, e.g. a blank screen.  Succeed without returning
+               an image (*ppbData is left alone), so that the caller produces a black one. */
+            if (vrc == VERR_NOT_SUPPORTED)
+                vrc = VINF_SUCCESS;
         }
         else
         {
@@ -1836,7 +1840,8 @@ Display::i_displayTakeScreenshotEMT(Display *pDisplay, ULONG aScreenId, uint8_t 
 
         if (cbRequired)
         {
-            uint8_t *pbDst = (uint8_t *)RTMemAlloc(cbRequired);
+            /* Zeroed (black), as pfnCopyRect does not write anything for a blank screen. */
+            uint8_t *pbDst = (uint8_t *)RTMemAllocZ(cbRequired);
             if (pbDst != NULL)
             {
                 if (   RT_BOOL(pFBInfo->flags & VBVA_SCREEN_F_ACTIVE)
@@ -1975,6 +1980,8 @@ static int i_displayTakeScreenshot(PUVM pUVM, PCVMMR3VTABLE pVMM, Display *pDisp
             pDrv->pUpPort->pfnFreeScreenshot(pDrv->pUpPort, pbData);
         }
     }
+    else if (RT_SUCCESS(vrc))
+        memset(address, 0, (size_t)width * 4 * height); /* No image, e.g. a never enabled screen. */
 
     return vrc;
 }
@@ -2008,8 +2015,10 @@ HRESULT Display::takeScreenShotWorker(ULONG aScreenId,
     if (mfSourceBitmapEnabled)
     {
         ComPtr<IDisplaySourceBitmap> pSourceBitmap;
-        hrc = QuerySourceBitmap(aScreenId, pSourceBitmap.asOutParam());
-        if (SUCCEEDED(hrc) && !pSourceBitmap.isNull())
+        /* A blank or never enabled screen has no source bitmap.  That only means the code
+           below has to be used, so keep this status out of the result of the screenshot. */
+        HRESULT hrcBitmap = QuerySourceBitmap(aScreenId, pSourceBitmap.asOutParam());
+        if (SUCCEEDED(hrcBitmap) && !pSourceBitmap.isNull())
         {
             BYTE *pBitmapAddress = NULL;
             ULONG ulBitmapWidth = 0;
@@ -2018,13 +2027,13 @@ HRESULT Display::takeScreenShotWorker(ULONG aScreenId,
             ULONG ulBitmapBytesPerLine = 0;
             BitmapFormat_T bitmapFormat = BitmapFormat_Opaque;
 
-            hrc = pSourceBitmap->QueryBitmapInfo(&pBitmapAddress,
-                                                 &ulBitmapWidth,
-                                                 &ulBitmapHeight,
-                                                 &ulBitmapBitsPerPixel,
-                                                 &ulBitmapBytesPerLine,
-                                                 &bitmapFormat);
-            if (SUCCEEDED(hrc))
+            hrcBitmap = pSourceBitmap->QueryBitmapInfo(&pBitmapAddress,
+                                                       &ulBitmapWidth,
+                                                       &ulBitmapHeight,
+                                                       &ulBitmapBitsPerPixel,
+                                                       &ulBitmapBytesPerLine,
+                                                       &bitmapFormat);
+            if (SUCCEEDED(hrcBitmap))
             {
                 if (aWidth == ulBitmapWidth && aHeight == ulBitmapHeight)
                 {
