@@ -113,6 +113,9 @@ device can now offer OpenGL (virgl) next to Vulkan, and the renderer lets the Vu
   through the first-time setup.
 * **Turn it on** per VM: `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-gpu/0/Config/Virgl 1`. It is off by
   default, needs 3D Acceleration, and works on Windows hosts only so far.
+* **A risk to weigh before turning it on:** it loads the renderer library into the VM process, and that library reads GPU
+  commands the guest writes. A bug there is a way for a hostile guest to reach the host, so turn it on only for guests
+  you trust. It also relies on a separate build of the renderer, which is more code to trust.
 * It needs the renderer library built from the branch
   [`vbox-venus-virgl`](https://github.com/ctrondlp/winq-emu-virglrenderer/tree/vbox-venus-virgl) of the renderer fork.
   The renderer changes are offered to the renderer's maintainer as
@@ -227,7 +230,8 @@ the device is there and gets a Wi-Fi interface that never finds a network. Frame
 * **Compute GPU next to VMSVGA:** `VBoxManage modifyvm <vm> --compute-gpu on` (or *Compute GPU* in Settings → Display)
   adds a second, headless virtio-gpu for Vulkan, while VMSVGA keeps the desktop fast.
 * **Host GPU memory limit:** `VBoxManage modifyvm <vm> --gpu-memory-limit <MB>` (or *GPU Memory Limit* in the Display
-  settings), 0 for none. An allocation over the limit fails in the guest as it does when the card is full.
+  settings), 0 for none. An allocation over the limit fails in the guest as it does when the card is full. **The default
+  is 0, no limit**, so a guest with a GPU can fill the host's GPU memory; set a limit for guests you do not trust.
 * `VBoxManage debugvm <vm> info virtiogpu` shows how much host GPU memory the guest holds against the limit.
 * **OpenGL next to Vulkan:** `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-gpu/0/Config/Virgl 1`
   ([above](#opengl-for-steamos-game-mode-and-desktop)).

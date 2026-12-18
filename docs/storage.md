@@ -51,7 +51,7 @@ driver.
 
 ## 2. Controller type and the host I/O cache
 
-*No code change, a setting.*
+*No code change, a setting. Turning the host I/O cache on is a trade-off: a host crash or power loss can lose writes the guest thought were done (see "What you give up" below).*
 
 4 KiB random reads, in operations per second (and the average latency of one read when the queue holds one request):
 
