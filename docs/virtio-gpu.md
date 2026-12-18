@@ -114,7 +114,8 @@ device can now offer OpenGL (virgl) next to Vulkan, and the renderer lets the Vu
 * **Turn it on** per VM: `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-gpu/0/Config/Virgl 1`. It is off by
   default, needs 3D Acceleration, and works on Windows hosts only so far.
 * **A risk to weigh before turning it on:** it loads the renderer library into the VM process, and that library reads GPU
-  commands the guest writes. A bug there is a way for a hostile guest to reach the host, so turn it on only for guests
+  commands the guest writes. That is more code that handles guest input, which makes the VM process a bigger target. No
+  such bug is known (the renderer was fuzzed with hostile command streams, see below), but turn it on only for guests
   you trust. It also relies on a separate build of the renderer, which is more code to trust.
 * It needs the renderer library built from the branch
   [`vbox-venus-virgl`](https://github.com/ctrondlp/winq-emu-virglrenderer/tree/vbox-venus-virgl) of the renderer fork.
