@@ -1,4 +1,4 @@
-/* $Id: vrdp.cpp 112403 2026-01-11 19:29:08Z knut.osmundsen@oracle.com $ */
+/* $Id: vrdp.cpp 115417 2026-12-14 15:25:35Z aleksey.ilyushin@oracle.com $ */
 /** @file
  * VBox Remote Desktop Protocol.
  */
@@ -655,7 +655,20 @@ int VRDPTP::RecvConnectInitial (VRDPInputCtx *pInputCtx)
                 if (cbPacket >= RT_OFFSETOF(RDPClientCoreData, u16HighColorDepth)
                                 + (int)RT_SIZEOFMEMB(RDPClientCoreData, u16HighColorDepth))
                 {
-                    m_bpp = pClientCoreData->u16HighColorDepth;
+                    /* Validate before narrowing the client-supplied value to uint8_t. */
+                    uint16_t const cBitsPerPixel = pClientCoreData->u16HighColorDepth;
+                    switch (cBitsPerPixel)
+                    {
+                        case 8:
+                        case 15:
+                        case 16:
+                        case 24:
+                            m_bpp = (uint8_t)cBitsPerPixel;
+                            break;
+                        default:
+                            VRDPLOGRELLIMIT(16, ("VRDP: Unsupported client color depth: %u\n", cBitsPerPixel));
+                            return VERR_VRDP_PROTOCOL_ERROR;
+                    }
                     VRDPTPLOG(("Client's bpp is %d\n", m_bpp));
                 }
                 else
@@ -914,7 +927,12 @@ int VRDPTP::SendConnectResponse (VRDPInputCtx *pInputCtx, uint8_t u8Result)
         return VERR_VRDP_PROTOCOL_ERROR;                                                            \
     }                                                                                               \
                                                                                                     \
-    RTUtf16ToUtf8 ((RTUTF16 *)pu8, &(__dst));                                                       \
+    rcStrRead = RTUtf16ToUtf8 ((RTUTF16 *)pu8, &(__dst));                                           \
+    if (RT_FAILURE(rcStrRead))                                                                      \
+    {                                                                                               \
+        VRDPTPLOG(("Recv logon info failed to convert UTF-16 to UTF-8 (rc=%Rrc) line %d!!!\n", rcStrRead, __LINE__));  \
+        return VERR_VRDP_PROTOCOL_ERROR;                                                            \
+    }                                                                                               \
 } while (0)
 
 #define VRDP_FIELD_SKIP(__cb) do {                                                                  \
@@ -937,6 +955,7 @@ int VRDPTP::RecvLogonInfo (VRDPInputCtx *pInputCtx)
      * so parse it field by field.
      */
     const uint8_t *pu8;
+    int rcStrRead; /* Shared by VRDP_STRING_FIELD_READ macros */
 
     pInputCtx->DumpRead ();
 

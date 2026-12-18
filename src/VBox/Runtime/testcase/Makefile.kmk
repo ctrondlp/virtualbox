@@ -1,4 +1,4 @@
-# $Id: Makefile.kmk 114129 2026-05-14 12:03:04Z knut.osmundsen@oracle.com $
+# $Id: Makefile.kmk 115403 2026-12-10 14:40:54Z aleksey.ilyushin@oracle.com $
 ## @file
 # Sub-Makefile for the IPRT testcases.
 #
@@ -74,6 +74,7 @@ ifdef VBOX_WITH_TESTCASES # The whole file
   	tstRTBitOperations \
   	tstRTBigNum \
   	tstRTCidr \
+  	tstRTCrCipher \
   	tstRTCritSect \
   	tstRTCritSectRw \
   	tstRTCrPkix-1 \
@@ -184,6 +185,7 @@ ifdef VBOX_WITH_TESTCASES # The whole file
   	tstVector \
   	tstRTVfs \
   	tstRTZip \
+  	tstRTZlib \
   	tstRTJson \
   	tstRTShMem \
   	tstRTXml
@@ -356,6 +358,10 @@ ifdef VBOX_WITH_TESTCASES # The whole file
 
  tstRTCidr_TEMPLATE = VBoxR3TstExe
  tstRTCidr_SOURCES = tstRTCidr.cpp
+
+ tstRTCrCipher_TEMPLATE = VBoxR3TstExe
+ tstRTCrCipher_SOURCES = tstRTCrCipher.cpp
+ tstRTCrCipher_SDKS = VBoxOpenSsl
 
  tstRTCritSect_TEMPLATE = VBoxR3TstExe
  tstRTCritSect_SOURCES = tstRTCritSect.cpp
@@ -1047,6 +1053,10 @@ ifdef VBOX_WITH_TESTCASES # The whole file
 
  tstRTZip_TEMPLATE = VBoxR3TstExe
  tstRTZip_SOURCES = tstRTZip.cpp
+
+ tstRTZlib_TEMPLATE = VBoxR3TstExe
+ tstRTZlib_SOURCES = tstRTZlib.cpp
+ tstRTZlib_SDKS = VBoxZlib
 
  tstRTJson_TEMPLATE = VBoxR3TstExe
  tstRTJson_SOURCES = tstRTJson.cpp

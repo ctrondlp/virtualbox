@@ -1,4 +1,4 @@
-# $Id: Makefile.kmk 115370 2026-10-15 17:54:32Z aleksey.ilyushin@oracle.com $
+# $Id: Makefile.kmk 115404 2026-12-10 14:42:18Z aleksey.ilyushin@oracle.com $
 ## @file
 # Top-level makefile for the external libraries.
 #
@@ -119,7 +119,7 @@ if   !defined(VBOX_ONLY_SDK) \
   && (!defined(VBOX_ONLY_ADDITIONS) || !defined(VBOX_ONLY_ADDITIONS_WITHOUT_RTISOMAKER)) \
   && (!defined(VBOX_ONLY_EXTPACKS) || defined(VBOX_NEED_EXTPACK_OPENSSL) || defined(VBOX_WITH_BLD_RTSIGNTOOL_SIGNING) || !defined(VBOX_ONLY_EXTPACKS_USE_IMPLIBS)) \
   && ("$(SDK_VBoxOpenSslStatic_INCS)" == "$(SDK_VBoxOpenSslStatic_VBOX_DEFAULT_INCS)" || defined(VBOX_NEED_EXTPACK_OPENSSL))
- include $(PATH_SUB_CURRENT)/openssl-3.5.8/Makefile.kmk
+ include $(PATH_SUB_CURRENT)/openssl-3.5.10/Makefile.kmk
 endif
 
 
@@ -135,8 +135,8 @@ endif
 
 # zlib is used by the IPRT compression code, libpng and others.
 if   !defined(VBOX_ONLY_SDK) \
-  && "$(SDK_VBoxZlib_INCS)" == "$(PATH_ROOT)/src/libs/zlib-1.3.2"
- include $(PATH_SUB_CURRENT)/zlib-1.3.2/Makefile.kmk
+  && "$(SDK_VBoxZlib_INCS)" == "$(PATH_ROOT)/src/libs/zlib-1.4"
+ include $(PATH_SUB_CURRENT)/zlib-1.4/Makefile.kmk
 endif
 
 
