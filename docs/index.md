@@ -1,7 +1,7 @@
 ---
 layout: default
-title: "A faster VirtualBox fork with Linux KVM host fixes, Vulkan and macOS guests"
-description: "VirtualBox fork: faster on Windows hosts running Hyper-V and on Linux hosts running on KVM, Vulkan for Linux guests through virtio-gpu, SteamOS in a virtual machine and macOS guests"
+title: "A faster VirtualBox fork: Hyper-V and KVM hosts, faster disks, Vulkan and macOS guests"
+description: "VirtualBox fork: faster on Windows hosts running Hyper-V and on Linux hosts running on KVM, faster disk I/O (NVMe, virtio-SCSI, host I/O cache), Vulkan for Linux guests through virtio-gpu, SteamOS in a virtual machine and macOS guests"
 image: /assets/img/steamos-tf2.jpg
 ---
 
@@ -18,7 +18,8 @@ This is a fork of VirtualBox (Oracle's open source repository) with these kinds 
 4. **macOS guests.** Support for macOS 10.14 to 26 guests on a PC, and a setting that cut a macOS Sequoia boot from
    more than 200 seconds to about 40.
 5. **Guest CPU features:** newer instruction set extensions that guests could not see before.
-6. **Storage and networking.** The legacy PC BIOS can boot from an NVMe disk, running virtio-SCSI VMs can be saved and
+6. **Storage and networking.** Disk I/O is faster, up to 5 times for random reads (see [Disk speed](#disk-speed)). The
+   legacy PC BIOS can boot from an NVMe disk, Windows can use an NVMe disk, running virtio-SCSI VMs can be saved and
    restored again, and guest to host uploads through NAT are faster.
 7. **Correctness fixes** in the instruction emulator, the guest CPU model, the Hyper-V back end and the settings API,
    found along the way.
@@ -59,6 +60,21 @@ cost of interrupts and halts. The details, the caveats and the things that did *
 
 A real check: the long-running Fedora 45 VM (15 virtual CPUs) felt "so much faster" in daily use after these changes.
 That is anecdotal, the numbers above are the measured part.
+
+## Disk speed
+
+Measured on the same Windows 11 host with the Hyper-V (NEM) back end, with `fio` in the guest (direct I/O on a 1 GiB file),
+so the numbers show the cost of the virtual controller and of the host, not the speed of one drive. The first two rows are
+settings, not code changes. Details, the cost of the host cache and the set-up are on the [storage page](storage.html).
+
+| Change | Guest | Result |
+|---|---|---|
+| [NVMe or virtio-SCSI instead of SATA](storage.html#2-controller-type-and-the-host-io-cache) (a setting) | Linux | 4 KiB random reads, queue of 32: SATA **15.0k**, virtio-SCSI **39.5k**, NVMe **48.2k per second** (2.6-3.2 times) |
+| [Host I/O cache on](storage.html#2-controller-type-and-the-host-io-cache) (a setting, `--hostiocache on`) | Linux | 4 KiB random reads, queue of 1: virtio-SCSI **7.5k → 17.1k per second** (2.3 times), NVMe 9.1k → 15.1k, SATA 5.3k → 8.7k; sequential 128 KiB reads about 2 times. A host crash can lose writes the guest thought were done |
+| [No lock convoy](speed.html#11-disk-and-device-io-with-several-virtual-cpus-no-more-lock-convoy) in ring-3 critical sections | Linux, virtio-SCSI | random reads at queue depth 32 **19k → 97k per second (5 times)** with 4 CPUs |
+| [The BIOS boots from NVMe](storage.html#1-booting-from-nvme-with-the-bios-firmware) | any BIOS VM | the fast controller can now be the boot disk (before: "Could not read from the boot medium"); boot loader phase 0.4-0.6 s shorter than from SATA |
+| [Windows can use the NVMe controller of a BIOS VM](storage.html#4-windows-guests-on-an-nvme-controller) | Windows 10 | against SATA: 4 KiB random reads, queue of 1, **8.2k → 11.3k per second**; sequential read **1530 → 2302 MB/s** (one run each) |
+| [MSI with the default chipset](storage.html#5-message-signalled-interrupts-with-the-default-chipset) | Windows 10 on NVMe, Linux host (KVM) | 4 KiB random reads, 16 in parallel: **2.1-5.7k → 75-94k per second** |
 
 ## Linux hosts (KVM)
 
