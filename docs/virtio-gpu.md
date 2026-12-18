@@ -219,6 +219,10 @@ the device is there and gets a Wi-Fi interface that never finds a network. Frame
 * It is added per VM with extra data (there is no setting in the GUI yet):
   `VBoxManage setextradata <vm> VBoxInternal/Devices/virtio-wifi-sim/0/Trusted 1`, and the same with `PCIBusNo 0`,
   `PCIDeviceNo 28` and `PCIFunctionNo 0`.
+* `Trusted 1` is about the device's own code, not the guest: it gives the device the full set of VirtualBox device
+  helpers, as the VM configuration code does for every built-in device. Without it the device counts as untrusted, and the
+  first call to a helper only trusted devices may use stops the VM with a release assertion. It gives the guest nothing
+  extra; the device is built into VirtualBox and is not loaded from outside.
 * Not tested: saving the VM state with it, and guests other than SteamOS.
 
 ## Settings
