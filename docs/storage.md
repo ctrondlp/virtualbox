@@ -69,7 +69,11 @@ driver.
   removed most of that wait: random reads with a queue of 1 went up by about 60% on NVMe and more than doubled on
   virtio-SCSI. Sequential reads of 128 KiB about doubled on all three.
 * **What you give up.** A write the guest believes is done sits in host memory until the host writes it out, so a host
-  crash or power loss can lose it. Flush requests from the guest are still honoured, and a clean shutdown loses nothing.
+  crash or power loss can lose it. With the cache on VirtualBox also ignores the guest's flush requests by default (this
+  is the upstream default), so even data the guest asked to have on disk can be lost that way. For real flushes set the
+  [`IgnoreFlush`](https://www.virtualbox.org/manual/ch12.html#ts_ide-sata-flush) extra data value of each disk to 0; a
+  4 KiB write followed by a flush then took about 350 µs instead of 82 µs on this PC (virtio-SCSI). A clean shutdown loses
+  nothing.
   The read numbers above are best case, because the test file was already in the host's memory.
 
 Turn the cache on for one controller with `VBoxManage storagectl <vm> --name <controller> --hostiocache on`.
@@ -175,3 +179,22 @@ resets, reboots from within Windows, save/restore, pause/resume) and Fedora 45 (
 again on a Windows host. Not checked: EFI firmware, and older guests that may not handle MSI well (turn it off with the
 setting above).
 
+## 6. Guest flushes on Windows hosts
+
+With the host I/O cache off, VirtualBox logs that guest flushes are passed to the disk, but on Windows the asynchronous
+flush was not implemented: the guest was told the flush was done and nothing was flushed. The flush now runs on a separate
+thread once the disk's earlier requests have finished, and a failure reaches the guest as an I/O error (branch
+`pdm-flush-sync-fallback`). While testing this, requests for *other* disks of the VM turned out to wait for a running
+flush, on Linux hosts too; the I/O thread is now woken for them.
+
+| Random reads per second on a second disk while the first one is flushed, with 50 ms added to every flush for the test | Reads per second |
+|---|---|
+| Without waking the I/O thread | 38 |
+| With it | 5,636 |
+| First disk idle | 5,659 |
+
+Real flushing has a price: reads on the disk being flushed drop by a third to a half while flushes run continuously, and a
+single read on another disk sometimes took as long as a slow flush (up to about 200 ms); why is not known. Measured with
+a Linux guest on a Windows 11 host and on Linux. Not tested: Windows guests, macOS, Solaris and FreeBSD hosts, and saving
+a VM during a flush. With the host I/O cache **on**, flushes are still ignored by default, see
+[above](#2-controller-type-and-the-host-io-cache).

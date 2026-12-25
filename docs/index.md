@@ -193,6 +193,9 @@ the measurements.
   hundreds of milliseconds late because the virtual CPU that runs the timers was not woken. With 4 virtual CPUs the
   99th percentile went from 127–425 ms to about 10 ms (measured without the VirtualBox kernel driver; this is a timing
   fix, not a throughput gain).
+* **Guest flushes reach the disk:** on Windows hosts with the host I/O cache off, VirtualBox told the guest that a disk
+  flush was done without flushing anything. It now flushes, and other disks of the VM no longer wait meanwhile, also on
+  Linux hosts ([storage page](storage.html#6-guest-flushes-on-windows-hosts)).
 * **Correctness:** errors when pausing a VM with a blank or unused monitor, silent Linux guests on the HD Audio controller with more than about 4 GB of RAM, a saved state of a running virtio-SCSI VM that could not be loaded, wrong source register in two AVX conversions, a RIP-relative decoding bug (pull request
   [#931](https://github.com/VirtualBox/virtualbox/pull/931)), a lost APIC task priority nibble (pull request
   [#933](https://github.com/VirtualBox/virtualbox/pull/933)), debug registers left armed after debugging,
