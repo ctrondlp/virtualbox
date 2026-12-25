@@ -46,6 +46,7 @@
 #include <iprt/string.h>
 #include <iprt/system.h>
 #include <iprt/test.h>
+#include <iprt/time.h>
 
 
 /*********************************************************************************************************************************
@@ -180,6 +181,59 @@ static void tstFileAioTestReadWriteBasic(RTFILE File, bool fWrite, void *pvTestB
     RTTestGuardedFree(g_hTest, paReqs);
 }
 
+/**
+ * Flushes a file through the async I/O context, several requests at a time.
+ */
+static void tstFileAioTestFlush(RTFILE File, int rcExpect, uint32_t cRounds)
+{
+    RTFILEAIOCTX hAioContext;
+    RTTESTI_CHECK_RC_RETV(RTFileAioCtxCreate(&hAioContext, 4, 0 /* fFlags */), VINF_SUCCESS);
+    RTTESTI_CHECK_RC_RETV(RTFileAioCtxAssociateWithFile(hAioContext, File), VINF_SUCCESS);
+
+    RTFILEAIOREQ ahReqs[4];
+    for (unsigned i = 0; i < RT_ELEMENTS(ahReqs); i++)
+        RTTESTI_CHECK_RC_RETV(RTFileAioReqCreate(&ahReqs[i]), VINF_SUCCESS);
+
+    uint64_t NanoTS = RTTimeNanoTS();
+    for (uint32_t iRound = 0; iRound < cRounds; iRound++)
+    {
+        unsigned const cReqs = 1 + iRound % RT_ELEMENTS(ahReqs);
+        for (unsigned i = 0; i < cReqs; i++)
+        {
+            int rc = RTFileAioReqPrepareFlush(ahReqs[i], File, &ahReqs[i]);
+            if (rc == VERR_NOT_SUPPORTED && iRound == 0)
+            {
+                RTTestSkipped(g_hTest, "Async flushes are not supported on this host");
+                cRounds = 0;
+                break;
+            }
+            RTTESTI_CHECK_RC_RETV(rc, VINF_SUCCESS);
+        }
+        if (!cRounds)
+            break;
+
+        RTTESTI_CHECK_RC_RETV(RTFileAioCtxSubmit(hAioContext, ahReqs, cReqs), VINF_SUCCESS);
+
+        RTFILEAIOREQ ahDone[4];
+        uint32_t     cDone = 0;
+        RTTESTI_CHECK_RC_RETV(RTFileAioCtxWait(hAioContext, cReqs, 30 * RT_MS_1SEC, ahDone, RT_ELEMENTS(ahDone), &cDone),
+                              VINF_SUCCESS);
+        RTTESTI_CHECK_RETV(cDone == cReqs);
+        for (uint32_t i = 0; i < cDone; i++)
+        {
+            size_t cbTransfered = 0;
+            RTTESTI_CHECK_RC(RTFileAioReqGetRC(ahDone[i], &cbTransfered), rcExpect);
+            RTTESTI_CHECK(RTFileAioReqGetUser(ahDone[i]) != NULL);
+        }
+    }
+    if (cRounds)
+        RTTestValue(g_hTest, "Flush round", (RTTimeNanoTS() - NanoTS) / cRounds, RTTESTUNIT_NS);
+
+    for (unsigned i = 0; i < RT_ELEMENTS(ahReqs); i++)
+        RTTESTI_CHECK_RC(RTFileAioReqDestroy(ahReqs[i]), VINF_SUCCESS);
+    RTTESTI_CHECK_RC(RTFileAioCtxDestroy(hAioContext), VINF_SUCCESS);
+}
+
 int main()
 {
     int rc = RTTestInitAndCreate("tstRTFileAio", &g_hTest);
@@ -233,6 +287,29 @@ int main()
                     RTFileClose(hFile);
                 }
             }
+
+            /* Flushing. */
+            RTTestSub(g_hTest, "Flush");
+            RTTESTI_CHECK_RC(rc = RTFileOpen(&hFile, "tstFileAio#1.tst",
+                                             RTFILE_O_READWRITE | RTFILE_O_OPEN | RTFILE_O_DENY_NONE | RTFILE_O_ASYNC_IO),
+                             VINF_SUCCESS);
+            if (RT_SUCCESS(rc))
+            {
+                tstFileAioTestFlush(hFile, VINF_SUCCESS, 1000);
+                RTFileClose(hFile);
+            }
+#ifdef RT_OS_WINDOWS
+            /* Windows cannot flush a read-only handle, the failure must be reported by the request. */
+            RTTestSub(g_hTest, "Flush failure");
+            RTTESTI_CHECK_RC(rc = RTFileOpen(&hFile, "tstFileAio#1.tst",
+                                             RTFILE_O_READ | RTFILE_O_OPEN | RTFILE_O_DENY_NONE | RTFILE_O_ASYNC_IO),
+                             VINF_SUCCESS);
+            if (RT_SUCCESS(rc))
+            {
+                tstFileAioTestFlush(hFile, VERR_ACCESS_DENIED, 16);
+                RTFileClose(hFile);
+            }
+#endif
 
             /* Cleanup */
             RTFileDelete("tstFileAio#1.tst");
