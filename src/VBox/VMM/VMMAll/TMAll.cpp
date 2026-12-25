@@ -952,6 +952,25 @@ DECL_FORCE_INLINE(uint64_t) tmTimerPollReturnHit(PVM pVM, PVMCPU pVCpu, PVMCPU p
 
 
 /**
+ * Sets the timer FF of the timer EMT when a poll finds an expired timer.
+ *
+ * When another EMT does this, the timer EMT must be woken up too: it may be
+ * halted with a deadline far ahead, and tmR3TimerCallback does nothing while
+ * the FF is already set.
+ */
+DECLINLINE(void) tmTimerPollRaiseFF(PVMCPU pVCpu, PVMCPU pVCpuDst)
+{
+    VMCPU_FF_SET(pVCpuDst, VMCPU_FF_TIMER);
+#ifdef IN_RING3
+    if (pVCpu != pVCpuDst)
+        VMR3NotifyCpuFFU(pVCpuDst->pUVCpu, VMNOTIFYFF_FLAGS_DONE_REM);
+#else
+    RT_NOREF(pVCpu);
+#endif
+}
+
+
+/**
  * Common worker for TMTimerPollGIP and TMTimerPoll.
  *
  * This function is called before FFs are checked in the inner execution EM loops.
@@ -1004,7 +1023,7 @@ DECL_FORCE_INLINE(uint64_t) tmTimerPollInternal(PVMCC pVM, PVMCPUCC pVCpu, uint6
         if (!VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER))
         {
             Log5(("TMAll(%u): FF: %d -> 1\n", __LINE__, VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER)));
-            VMCPU_FF_SET(pVCpuDst, VMCPU_FF_TIMER);
+            tmTimerPollRaiseFF(pVCpu, pVCpuDst);
         }
         LogFlow(("TMTimerPoll: expire1=%'RU64 <= now=%'RU64\n", u64Expire1, u64Now));
         return tmTimerPollReturnHit(pVM, pVCpu, pVCpuDst, u64Now, pu64Delta, &pVM->tm.s.StatPollVirtual);
@@ -1047,7 +1066,7 @@ DECL_FORCE_INLINE(uint64_t) tmTimerPollInternal(PVMCC pVM, PVMCPUCC pVCpu, uint6
                     &&  !VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER))
                 {
                     Log5(("TMAll(%u): FF: %d -> 1\n", __LINE__, VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER)));
-                    VMCPU_FF_SET(pVCpuDst, VMCPU_FF_TIMER);
+                    tmTimerPollRaiseFF(pVCpu, pVCpuDst);
                 }
 
                 STAM_COUNTER_INC(&pVM->tm.s.StatPollSimple);
@@ -1143,7 +1162,7 @@ DECL_FORCE_INLINE(uint64_t) tmTimerPollInternal(PVMCC pVM, PVMCPUCC pVCpu, uint6
             &&  !VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER))
         {
             Log5(("TMAll(%u): FF: %d -> 1\n", __LINE__, VMCPU_FF_IS_SET(pVCpuDst, VMCPU_FF_TIMER)));
-            VMCPU_FF_SET(pVCpuDst, VMCPU_FF_TIMER);
+            tmTimerPollRaiseFF(pVCpu, pVCpuDst);
         }
         STAM_COUNTER_INC(&pVM->tm.s.StatPollVirtualSync);
         LogFlow(("TMTimerPoll: expire2=%'RU64 <= now=%'RU64\n", u64Expire2, u64Now));
