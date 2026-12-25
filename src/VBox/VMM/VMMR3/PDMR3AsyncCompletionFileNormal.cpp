@@ -554,6 +554,72 @@ static void pdmacFileAioMgrNormalRequestFree(PPDMACEPFILEMGR pAioMgr, RTFILEAIOR
 }
 
 /**
+ * Completes a flush request when the host cannot do it asynchronously.
+ *
+ * The data is flushed synchronously, stalling the I/O manager for the duration.
+ * The caller must make sure that there are no active requests on the endpoint.
+ *
+ * @param   pEndpoint   The endpoint to flush.
+ * @param   pTask       The flush task, completed and freed by this function.
+ */
+static void pdmacFileAioMgrNormalFlushSync(PPDMASYNCCOMPLETIONENDPOINTFILE pEndpoint, PPDMACTASKFILE pTask)
+{
+    int rc = RTFileFlush(pEndpoint->hFile);
+    /* Not all files and file systems can be flushed, don't turn that into a guest I/O error. */
+    if (rc == VERR_NOT_SUPPORTED || rc == VERR_INVALID_FUNCTION)
+        rc = VINF_SUCCESS;
+    if (RT_FAILURE(rc))
+        LogRelMax(10, ("AIOMgr: Flushing %s failed with %Rrc\n", pEndpoint->Core.pszUri, rc));
+
+    pTask->pfnCompleted(pTask, pTask->pvUser, rc);
+    pdmacFileTaskFree(pEndpoint, pTask);
+}
+
+static void pdmacFileAioMgrNormalReqsEnqueue(PPDMACEPFILEMGR pAioMgr, PPDMASYNCCOMPLETIONENDPOINTFILE pEndpoint,
+                                             PRTFILEAIOREQ pahReqs, unsigned cReqs);
+
+/**
+ * Starts a flush, asynchronously if the host supports it.
+ *
+ * The caller must make sure that there are no active requests on the endpoint,
+ * so that the flush covers all writes issued before it.
+ *
+ * @param   pAioMgr     The I/O manager.
+ * @param   pEndpoint   The endpoint to flush.
+ * @param   pTask       The flush task. It is either left pending in
+ *                      pEndpoint->pFlushReq or completed and freed.
+ */
+static void pdmacFileAioMgrNormalFlushStart(PPDMACEPFILEMGR pAioMgr, PPDMASYNCCOMPLETIONENDPOINTFILE pEndpoint,
+                                            PPDMACTASKFILE pTask)
+{
+    if (pEndpoint->fAsyncFlushSupported)
+    {
+        RTFILEAIOREQ hReq = pdmacFileAioMgrNormalRequestAlloc(pAioMgr);
+        AssertMsg(hReq != NIL_RTFILEAIOREQ, ("Out of request handles\n"));
+
+        int rc = RTFileAioReqPrepareFlush(hReq, pEndpoint->hFile, pTask);
+        if (RT_SUCCESS(rc))
+        {
+            LogFlow(("Flush request %#p\n", hReq));
+            pTask->hReq          = hReq;
+            pEndpoint->pFlushReq = pTask;
+            ASMAtomicIncU32(&pAioMgr->cFlushesActive);
+            pdmacFileAioMgrNormalReqsEnqueue(pAioMgr, pEndpoint, &hReq, 1);
+            /* Look for new requests once more before waiting, they may have missed the counter. */
+            RTFileAioCtxWakeup(pAioMgr->hAioCtx);
+            return;
+        }
+
+        LogRel(("AIOMgr: Preparing flush failed with %Rrc, disabling async flushes\n", rc));
+        pEndpoint->fAsyncFlushSupported = false;
+        pdmacFileAioMgrNormalRequestFree(pAioMgr, hReq);
+    }
+
+    pEndpoint->pFlushReq = NULL;
+    pdmacFileAioMgrNormalFlushSync(pEndpoint, pTask);
+}
+
+/**
  * Wrapper around RTFIleAioCtxSubmit() which is also doing error handling.
  */
 static void pdmacFileAioMgrNormalReqsEnqueue(PPDMACEPFILEMGR pAioMgr,
@@ -592,6 +658,7 @@ static void pdmacFileAioMgrNormalReqsEnqueue(PPDMACEPFILEMGR pAioMgr,
                         /* Clear the pending flush */
                         Assert(pEndpoint->pFlushReq == pTask);
                         pEndpoint->pFlushReq = NULL;
+                        ASMAtomicDecU32(&pAioMgr->cFlushesActive);
                     }
                 }
             }
@@ -639,8 +706,7 @@ static void pdmacFileAioMgrNormalReqsEnqueue(PPDMACEPFILEMGR pAioMgr,
                  */
                 PPDMACTASKFILE pFlush = pEndpoint->pFlushReq;
                 pEndpoint->pFlushReq = NULL;
-                pFlush->pfnCompleted(pFlush, pFlush->pvUser, VINF_SUCCESS);
-                pdmacFileTaskFree(pEndpoint, pFlush);
+                pdmacFileAioMgrNormalFlushSync(pEndpoint, pFlush);
             }
         }
     }
@@ -1015,46 +1081,15 @@ static int pdmacFileAioMgrNormalProcessTaskList(PPDMACTASKFILE pTaskHead,
         {
             case PDMACTASKFILETRANSFER_FLUSH:
             {
-                /* If there is no data transfer request this flush request finished immediately. */
-                if (pEndpoint->fAsyncFlushSupported)
-                {
-                    /* Issue a flush to the host. */
-                    RTFILEAIOREQ hReq = pdmacFileAioMgrNormalRequestAlloc(pAioMgr);
-                    AssertMsg(hReq != NIL_RTFILEAIOREQ, ("Out of request handles\n"));
-
-                    LogFlow(("Flush request %#p\n", hReq));
-
-                    rc = RTFileAioReqPrepareFlush(hReq, pEndpoint->hFile, pCurr);
-                    if (RT_FAILURE(rc))
-                    {
-                        if (rc == VERR_NOT_SUPPORTED)
-                            LogRel(("AIOMgr: Async flushes not supported\n"));
-                        else
-                            LogRel(("AIOMgr: Preparing flush failed with %Rrc, disabling async flushes\n", rc));
-                        pEndpoint->fAsyncFlushSupported = false;
-                        pdmacFileAioMgrNormalRequestFree(pAioMgr, hReq);
-                        rc = VINF_SUCCESS; /* Fake success */
-                    }
-                    else
-                    {
-                        pCurr->hReq = hReq;
-                        apReqs[cRequests] = hReq;
-                        pEndpoint->AioMgr.cReqsProcessed++;
-                        cRequests++;
-                    }
-                }
-
-                if (   !pEndpoint->AioMgr.cRequestsActive
-                    && !pEndpoint->fAsyncFlushSupported)
-                {
-                    pCurr->pfnCompleted(pCurr, pCurr->pvUser, VINF_SUCCESS);
-                    pdmacFileTaskFree(pEndpoint, pCurr);
-                }
+                /*
+                 * Start it right away if nothing is in flight, otherwise when the last
+                 * active request of the endpoint completes.
+                 */
+                Assert(!pEndpoint->pFlushReq);
+                if (!pEndpoint->AioMgr.cRequestsActive && !cRequests)
+                    pdmacFileAioMgrNormalFlushStart(pAioMgr, pEndpoint, pCurr);
                 else
-                {
-                    Assert(!pEndpoint->pFlushReq);
                     pEndpoint->pFlushReq = pCurr;
-                }
                 break;
             }
             case PDMACTASKFILETRANSFER_READ:
@@ -1359,6 +1394,9 @@ static void pdmacFileAioMgrNormalReqCompleteRc(PPDMACEPFILEMGR pAioMgr, RTFILEAI
 
     pTask->hReq = NIL_RTFILEAIOREQ;
 
+    if (pTask->enmTransferType == PDMACTASKFILETRANSFER_FLUSH)
+        ASMAtomicDecU32(&pAioMgr->cFlushesActive);
+
     pAioMgr->cRequestsActive--;
     pEndpoint->AioMgr.cRequestsActive--;
     pEndpoint->AioMgr.cReqsProcessed++;
@@ -1376,16 +1414,26 @@ static void pdmacFileAioMgrNormalReqCompleteRc(PPDMACEPFILEMGR pAioMgr, RTFILEAI
 
         if (pTask->enmTransferType == PDMACTASKFILETRANSFER_FLUSH)
         {
-            LogRel(("AIOMgr: Flush failed with %Rrc, disabling async flushes\n", rcReq));
-            pEndpoint->fAsyncFlushSupported = false;
             AssertMsg(pEndpoint->pFlushReq == pTask, ("Failed flush request doesn't match active one\n"));
-            /* The other method will take over now. */
-
             pEndpoint->pFlushReq = NULL;
-            /* Call completion callback */
-            LogFlow(("Flush task=%#p completed with %Rrc\n", pTask, VINF_SUCCESS));
-            pTask->pfnCompleted(pTask, pTask->pvUser, VINF_SUCCESS);
-            pdmacFileTaskFree(pEndpoint, pTask);
+
+            if (   rcReq == VERR_NOT_SUPPORTED
+                || rcReq == VERR_INVALID_FUNCTION
+                || rcReq == VERR_INVALID_PARAMETER)
+            {
+                LogRel(("AIOMgr: Flush failed with %Rrc, disabling async flushes\n", rcReq));
+                pEndpoint->fAsyncFlushSupported = false;
+                pdmacFileAioMgrNormalFlushSync(pEndpoint, pTask);
+            }
+            else if (rcReq == VERR_NO_MEMORY || rcReq == VERR_TRY_AGAIN)
+                pdmacFileAioMgrNormalFlushSync(pEndpoint, pTask); /* Couldn't start it, try directly. */
+            else
+            {
+                /* A real failure. Flushing again could succeed without the data being safe. */
+                LogRelMax(10, ("AIOMgr: Flushing %s failed with %Rrc\n", pEndpoint->Core.pszUri, rcReq));
+                pTask->pfnCompleted(pTask, pTask->pvUser, rcReq);
+                pdmacFileTaskFree(pEndpoint, pTask);
+            }
         }
         else
         {
@@ -1576,14 +1624,10 @@ static void pdmacFileAioMgrNormalReqCompleteRc(PPDMACEPFILEMGR pAioMgr, RTFILEAI
                  */
                 if (!pEndpoint->AioMgr.cRequestsActive && pEndpoint->pFlushReq)
                 {
-                    /* Call completion callback */
                     pTask = pEndpoint->pFlushReq;
-                    pEndpoint->pFlushReq = NULL;
-
                     AssertMsg(pTask->pEndpoint == pEndpoint, ("Endpoint of the flush request does not match assigned one\n"));
 
-                    pTask->pfnCompleted(pTask, pTask->pvUser, VINF_SUCCESS);
-                    pdmacFileTaskFree(pEndpoint, pTask);
+                    pdmacFileAioMgrNormalFlushStart(pAioMgr, pEndpoint, pTask);
                 }
                 else if (RT_UNLIKELY(!pEndpoint->AioMgr.cRequestsActive && pEndpoint->AioMgr.fMoving))
                 {

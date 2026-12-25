@@ -210,6 +210,10 @@ static void pdmacFileAioMgrWakeup(PPDMACEPFILEMGR pAioMgr)
             AssertRC(rc);
         }
     }
+
+    /* A flush can take long, don't let requests for other endpoints wait for it. */
+    if (ASMAtomicReadU32(&pAioMgr->cFlushesActive))
+        RTFileAioCtxWakeup(pAioMgr->hAioCtx);
 }
 
 static int pdmacFileAioMgrWaitForBlockingEvent(PPDMACEPFILEMGR pAioMgr, PDMACEPFILEAIOMGRBLOCKINGEVENT enmEvent)
