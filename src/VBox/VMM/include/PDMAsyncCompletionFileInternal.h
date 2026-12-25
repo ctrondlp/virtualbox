@@ -174,6 +174,9 @@ typedef struct PDMACEPFILEMGR
     R3PTRTYPE(PPDMASYNCCOMPLETIONENDPOINTFILE) pEndpointsHead;
     /** Number of endpoints assigned to the manager. */
     unsigned                               cEndpoints;
+    /** Number of asynchronous flushes in flight. While non zero new requests
+     * have to interrupt the wait for completions. */
+    volatile uint32_t                      cFlushesActive;
     /** Number of requests active currently. */
     unsigned                               cRequestsActive;
     /** Number of maximum requests active. */

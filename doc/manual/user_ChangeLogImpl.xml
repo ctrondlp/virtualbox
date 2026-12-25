@@ -364,6 +364,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Windows Host: Fixed guest disk flushes not reaching the host disk when the
+          host I/O cache is disabled. Also fixed requests for other disks of a virtual
+          machine being delayed while a flush was in progress on Windows and Linux
+          hosts</para>
+      </listitem>
+
+      <listitem>
         <para>placeholder</para>
       </listitem>
 

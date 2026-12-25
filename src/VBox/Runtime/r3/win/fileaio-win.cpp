@@ -68,6 +68,8 @@ typedef enum TRANSFERDIRECTION
     TRANSFERDIRECTION_READ,
     /** Write. */
     TRANSFERDIRECTION_WRITE,
+    /** Flush, no data is transferred. */
+    TRANSFERDIRECTION_FLUSH,
     /** The usual 32-bit hack. */
     TRANSFERDIRECTION_32BIT_HACK = 0x7fffffff
 } TRANSFERDIRECTION;
@@ -234,9 +236,37 @@ RTDECL(int) RTFileAioReqPrepareFlush(RTFILEAIOREQ hReq, RTFILE hFile, void *pvUs
     RTFILEAIOREQ_VALID_RETURN(pReqInt);
     RTFILEAIOREQ_NOT_STATE_RETURN_RC(pReqInt, SUBMITTED, VERR_FILE_AIO_IN_PROGRESS);
     AssertReturn(hFile != NIL_RTFILE, VERR_INVALID_HANDLE);
-    RT_NOREF_PV(pvUser);
 
-    return VERR_NOT_SUPPORTED;
+    /* There is no asynchronous flush API, so a thread pool worker does it (see rtFileAioFlushWorker). */
+    if (!g_pfnQueueUserWorkItem)
+        return VERR_NOT_SUPPORTED;
+
+    RT_ZERO(pReqInt->Overlapped);
+    pReqInt->enmTransferDirection = TRANSFERDIRECTION_FLUSH;
+    pReqInt->hFile                = (HANDLE)RTFileToNative(hFile);
+    pReqInt->cbTransfer           = 0;
+    pReqInt->pvBuf                = NULL;
+    pReqInt->pvUser               = pvUser;
+    pReqInt->fCompleted           = false;
+
+    return VINF_SUCCESS;
+}
+
+/**
+ * Thread pool worker flushing a file and posting the completion to the port of
+ * the context the request was submitted to.
+ */
+static DWORD WINAPI rtFileAioFlushWorker(LPVOID pvReq)
+{
+    PRTFILEAIOREQINTERNAL pReqInt = (PRTFILEAIOREQINTERNAL)pvReq;
+
+    pReqInt->Rc = FlushFileBuffers(pReqInt->hFile) ? VINF_SUCCESS : RTErrConvertFromWin32(GetLastError());
+
+    /* The request must not get lost, so retry should posting fail (out of resources). */
+    HANDLE const hPort = pReqInt->pCtxInt->hIoCompletionPort;
+    while (!g_pfnPostQueuedCompletionStatus(hPort, 0, 0 /*CompletionKey*/, &pReqInt->Overlapped))
+        Sleep(1);
+    return 0;
 }
 
 RTDECL(void *) RTFileAioReqGetUser(RTFILEAIOREQ hReq)
@@ -388,6 +418,16 @@ RTDECL(int) RTFileAioCtxSubmit(RTFILEAIOCTX hAioCtx, PRTFILEAIOREQ pahReqs, size
                                    (DWORD)pReqInt->cbTransfer, NULL,
                                    &pReqInt->Overlapped);
         }
+        else if (pReqInt->enmTransferDirection == TRANSFERDIRECTION_FLUSH)
+        {
+            /* The worker may complete the request at once, so set everything up first. */
+            pReqInt->pCtxInt = pCtxInt;
+            pReqInt->Rc      = VERR_FILE_AIO_IN_PROGRESS;
+            RTFILEAIOREQ_SET_STATE(pReqInt, SUBMITTED);
+            if (g_pfnQueueUserWorkItem(rtFileAioFlushWorker, pReqInt, WT_EXECUTELONGFUNCTION))
+                continue;
+            fSucceeded = false;
+        }
         else
         {
             fSucceeded = false;
@@ -484,7 +524,9 @@ RTDECL(int) RTFileAioCtxWait(RTFILEAIOCTX hAioCtx, size_t cMinReqs, RTMSINTERVAL
         RTFILEAIOREQ_SET_STATE(pReqInt, COMPLETED);
 
         pReqInt->cbTransfered = cbTransfered;
-        if (fSucceeded)
+        if (pReqInt->enmTransferDirection == TRANSFERDIRECTION_FLUSH)
+        { /* The worker already set the status code. */ }
+        else if (fSucceeded)
             pReqInt->Rc = VINF_SUCCESS;
         else
         {
