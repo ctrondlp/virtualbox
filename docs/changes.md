@@ -48,6 +48,7 @@ in this fork.
 
 | Branch | What it does | Status |
 |---|---|---|
+| `tm-wake-timer-emt` | VMM/TM: Wake the timer EMT when another EMT finds an expired timer | Planned for upstream (related to issue [#1003](https://github.com/VirtualBox/virtualbox/issues/1003)); measured on Windows without the kernel driver |
 | `1029-x2apic-off-keeps-apic` | Main/PlatformX86Impl.cpp: Don't disable the APIC when disabling the x2APIC | [Open PR #1030](https://github.com/VirtualBox/virtualbox/pull/1030) (upstream issue [#1029](https://github.com/VirtualBox/virtualbox/issues/1029)) |
 | `930-iem-riprel-cbimm` | Fix RIP-relative memory operand decoding of ADCX/ADOX and VEX imm8 instructions (upstream issue [#930](https://github.com/VirtualBox/virtualbox/issues/930)), with a test tidy-up | [Open PR #931](https://github.com/VirtualBox/virtualbox/pull/931) |
 | `932-nem-tpr-low-nibble` | Keep the APIC TPR low nibble when syncing CR8 under Hyper-V (upstream issue [#932](https://github.com/VirtualBox/virtualbox/issues/932)) | [Open PR #933](https://github.com/VirtualBox/virtualbox/pull/933) |

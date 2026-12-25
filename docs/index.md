@@ -189,6 +189,10 @@ the measurements.
   were not tested.
 * **Graphics:** VMSVGA can create its DirectX 11 device on the high performance GPU (`VMSVGA3dAdapter`), and VGA modes
   with very wide scanlines no longer miss changed pixels.
+* **Guest timers on time:** on Windows hosts using Hyper-V, a sleep in a VM with several virtual CPUs could end
+  hundreds of milliseconds late because the virtual CPU that runs the timers was not woken. With 4 virtual CPUs the
+  99th percentile went from 127–425 ms to about 10 ms (measured without the VirtualBox kernel driver; this is a timing
+  fix, not a throughput gain).
 * **Correctness:** errors when pausing a VM with a blank or unused monitor, silent Linux guests on the HD Audio controller with more than about 4 GB of RAM, a saved state of a running virtio-SCSI VM that could not be loaded, wrong source register in two AVX conversions, a RIP-relative decoding bug (pull request
   [#931](https://github.com/VirtualBox/virtualbox/pull/931)), a lost APIC task priority nibble (pull request
   [#933](https://github.com/VirtualBox/virtualbox/pull/933)), debug registers left armed after debugging,
